@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""导出 round2-FC 榜首分子（docking_score 最低）与 9NFR 的复合物 PDB。
+"""Export the complex PDB of the top-ranked round2-FC molecule (lowest docking_score) with 9NFR.
 
-输出：
-  results/round2/round2_FC_top1_docked.sdf    —— 榜首对接构象（含打分属性）
-  results/round2/round2_FC_top1_complex.pdb   —— 榜首配体 + 蛋白复合物 PDB（可视化）
+Outputs:
+  results/round2/round2_FC_top1_docked.sdf    -- top-ranked docked conformation (with scoring properties)
+  results/round2/round2_FC_top1_complex.pdb   -- top-ranked ligand + protein complex PDB (for visualization)
 """
 import os
 import sys
@@ -20,7 +20,7 @@ OUT_PDB = "results/round2/round2_FC_top1_complex.pdb"
 
 
 def write_complex_pdb(protein_pdb, lig_mol, out_pdb, lig_resname="LIG", lig_chain="B", lig_resnum=503):
-    """蛋白 ATOM + 保留 ZN 离子 + 配体 HETATM(含 H) 合成复合物 PDB。"""
+    """Combine protein ATOM + retained ZN ion + ligand HETATM (with H) into a complex PDB."""
     lines = []
     with open(protein_pdb, "r") as f:
         for ln in f:
@@ -28,7 +28,7 @@ def write_complex_pdb(protein_pdb, lig_mol, out_pdb, lig_resname="LIG", lig_chai
             if s.startswith("ATOM") or s.startswith("TER"):
                 lines.append(s)
             elif s.startswith("HETATM") and " ZN " in s:
-                # 保留 CRBN 锌指结构锌离子
+                # retain the zinc ion of the CRBN zinc-finger structure
                 lines.append(s)
     conf = lig_mol.GetConformer()
     serial = 9001
@@ -55,20 +55,20 @@ def main():
         if best is None or s < best[1]:
             best = (m, s)
     m, s = best
-    print("榜首 docking_score =", s)
+    print("top-ranked docking_score =", s)
     print("SMILES =", Chem.MolToSmiles(Chem.RemoveHs(m)))
 
-    # 单独导出榜首 SDF
+    # export the top-ranked SDF separately
     w = Chem.SDWriter(OUT_SDF)
     w.write(m)
     w.close()
 
-    # 加氢 + 写复合物 PDB
+    # add hydrogens + write the complex PDB
     lig_h = Chem.AddHs(m, addCoords=True)
-    print("配体原子数(含H) =", lig_h.GetNumAtoms())
+    print("ligand atom count (with H) =", lig_h.GetNumAtoms())
     write_complex_pdb(PDB, lig_h, OUT_PDB)
 
-    print("输出文件：")
+    print("output files:")
     print("  ", OUT_SDF)
     print("  ", OUT_PDB)
 

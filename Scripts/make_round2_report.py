@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
-"""Round 2 汇报：对三库汇总的 docked2 分子做 Murcko 骨架聚类，按数量与最佳对接分排序，
-并核验生长方向为苯环间位 (meta)，生成图表。
+"""Round 2 report: cluster the docked2 molecules merged from three libraries by Murcko scaffold, rank by count and best docking score,
+and verify the growth direction is the phenyl meta position, then generate figures.
 
-输出：
-  results/round2_report.html           自包含汇报（位置分布图 + 数量/最佳分柱状图 + 骨架结构 + 双排序表）
-  results/round2/scaffold_ranking.csv  完整排序（按数量 / 按最佳对接分）
+Output:
+  results/round2_report.html           self-contained report (position distribution plot + count/best-score bar charts + scaffold structures + dual ranking tables)
+  results/round2/scaffold_ranking.csv  full ranking (by count / by best docking score)
 """
 import os, sys, io, base64, json
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -31,7 +31,7 @@ OUT_CSV = "results/round2/scaffold_ranking.csv"
 GLUT = Chem.MolFromSmarts("O=C1CCCC(=O)N1")
 
 
-# ---------- 生长位点判定（与 check_round2 一致的环上拓扑距离） ----------
+# ---------- growth position determination (ring topological distance consistent with check_round2) ----------
 def _ring_topo_dist(aryl_c, aryl_ring):
     n = len(aryl_ring)
     pos = {a: k for k, a in enumerate(aryl_ring)}
@@ -40,7 +40,7 @@ def _ring_topo_dist(aryl_c, aryl_ring):
 
 
 def substituent_position(mol):
-    """苯基上第二取代基 R 相对 glutarimide 连接点的环距 (1 邻/2 间/3 对/-1 无/None)。"""
+    """Ring distance of the second substituent R on the phenyl ring relative to the glutarimide attachment point (1 ortho / 2 meta / 3 para / -1 none / None)."""
     if mol is None or not mol.HasSubstructMatch(GLUT):
         return None
     glut_set = set(mol.GetSubstructMatch(GLUT))
@@ -71,14 +71,14 @@ def substituent_position(mol):
             continue
         atom = mol.GetAtomWithIdx(i)
         nring = sum(1 for n in atom.GetNeighbors() if n.GetIdx() in aryl_ring)
-        if atom.GetDegree() > nring:  # 有环外取代 = R
+        if atom.GetDegree() > nring:  # has exocyclic substituent = R
             d = rp[i]
             if d in (1, 2, 3):
                 return d
     return -1
 
 
-# ---------- 1) 读取 + 骨架提取 + 聚合 ----------
+# ---------- 1) read + scaffold extraction + aggregation ----------
 agg = defaultdict(lambda: {"count": 0, "scores": [], "pos": Counter(), "src": Counter()})
 pos_total = Counter()
 unclassified = 0
@@ -133,10 +133,10 @@ meta_n = pos_total.get(2, 0)
 ortho_n = pos_total.get(1, 0)
 para_n = pos_total.get(3, 0)
 
-print("总分子=%d 唯一骨架=%d 未分类=%d" % (total, n_unique, unclassified))
-print("生长位点分布(可判定): 邻位=%d 间位=%d 对位=%d" % (ortho_n, meta_n, para_n))
+print("total molecules=%d unique scaffolds=%d unclassified=%d" % (total, n_unique, unclassified))
+print("growth position distribution (assignable): ortho=%d meta=%d para=%d" % (ortho_n, meta_n, para_n))
 
-# ---------- 2) 渲染骨架图 (PNG) ----------
+# ---------- 2) render scaffold images (PNG) ----------
 def render_scaffold(smi, size=(260, 180)):
     m = Chem.MolFromSmiles(smi)
     if m is None:
@@ -156,46 +156,46 @@ scaffold_png = {}
 for r in by_count[:20]:
     scaffold_png[r["scaffold"]] = render_scaffold(r["scaffold"])
 
-# ---------- 3) 图表 ----------
+# ---------- 3) figures ----------
 plt.rcParams.update({"font.size": 11, "axes.titlesize": 13,
                      "figure.dpi": 110, "savefig.bbox": "tight"})
 
-# (a) 生长位点分布（间/邻/对）柱状图
+# (a) growth position distribution (meta/ortho/para) bar chart
 fig1, ax1 = plt.subplots(figsize=(5.6, 4.2))
-pos_labels = ["邻位 ortho", "间位 meta", "对位 para"]
+pos_labels = ["ortho", "meta", "para"]
 pos_vals = [ortho_n, meta_n, para_n]
 bars = ax1.bar(pos_labels, pos_vals, color=["#74A9CF", "#2C7FB8", "#F4A582"])
 for b, v in zip(bars, pos_vals):
     ax1.text(b.get_x() + b.get_width()/2, b.get_height() + max(pos_vals)*0.01, str(v),
              ha="center", fontsize=10, weight="bold")
-ax1.set_ylabel("可判定产物数")
-ax1.set_title("Round 2 生长位点分布（相对谷氨酰亚胺连接点）")
+ax1.set_ylabel("assignable product count")
+ax1.set_title("Round 2 growth position distribution (relative to glutarimide attachment point)")
 ax1.set_ylim(0, max(pos_vals) * 1.18 if pos_vals else 1)
 buf1 = io.BytesIO(); fig1.savefig(buf1, format="png"); plt.close(fig1)
 pos_b64 = base64.b64encode(buf1.getvalue()).decode()
 
-# (b) 柱状图：按数量 Top 12
+# (b) bar chart: top 12 by count
 top_c = by_count[:12]
 fig2, ax2 = plt.subplots(figsize=(7.4, 4.8))
 names = ["R%d" % r["rank_count"] for r in top_c]
 vals = [r["count"] for r in top_c]
 bars2 = ax2.barh(names[::-1], vals[::-1], color="#2C7FB8")
-ax2.set_xlabel("分子数量")
-ax2.set_title("命中骨架按数量排名 (Top 12)")
+ax2.set_xlabel("molecule count")
+ax2.set_title("Hit scaffolds ranked by count (Top 12)")
 for b, v in zip(bars2, vals[::-1]):
     ax2.text(b.get_width() + 1, b.get_y() + b.get_height()/2, str(v), va="center", fontsize=9)
 ax2.set_xlim(0, max(vals) * 1.15)
 buf2 = io.BytesIO(); fig2.savefig(buf2, format="png"); plt.close(fig2)
 count_b64 = base64.b64encode(buf2.getvalue()).decode()
 
-# (c) 柱状图：按最佳对接分 Top 12
+# (c) bar chart: top 12 by best docking score
 top_s = by_score[:12]
 fig3, ax3 = plt.subplots(figsize=(7.4, 4.8))
 names3 = ["R%d" % r["rank_score"] for r in top_s]
 vals3 = [r["best"] for r in top_s]
 bars3 = ax3.barh(names3[::-1], vals3[::-1], color="#D95F0E")
-ax3.set_xlabel("最佳对接分 (kcal/mol, 越低越好)")
-ax3.set_title("命中骨架按最佳对接分排名 (Top 12)")
+ax3.set_xlabel("best docking score (kcal/mol, lower is better)")
+ax3.set_title("Hit scaffolds ranked by best docking score (Top 12)")
 for b, v in zip(bars3, vals3[::-1]):
     ax3.text(b.get_width() - 0.05, b.get_y() + b.get_height()/2, "%.2f" % v,
              va="center", ha="right", fontsize=9, color="white")
@@ -227,11 +227,11 @@ lib_line = " · ".join("%s=%d" % (lib_names.get(k, k), v) for k, v in lib_counte
 
 meta_pct = 100.0 * meta_n / total if total else 0
 dom_pos = max((1, 2, 3), key=lambda k: pos_total.get(k, 0)) if pos_total else None
-dom_name = {1: "邻位(ortho)", 2: "间位(meta)", 3: "对位(para)"}.get(dom_pos, "—")
+dom_name = {1: "ortho", 2: "meta", 3: "para"}.get(dom_pos, "—")
 
 html = """<!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="utf-8">
-<title>Round 2 命中骨架汇报 · fragment_grow (VAV1 分子胶)</title>
+<html lang="en"><head><meta charset="utf-8">
+<title>Round 2 hit scaffold report · fragment_grow (VAV1 molecular glue)</title>
 <style>
   body{font-family:-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
        margin:0;background:#f5f7fa;color:#1f2d3d;}
@@ -259,59 +259,59 @@ html = """<!DOCTYPE html>
   .grid2 img{width:100%%;border:1px solid #eef2f6;border-radius:8px;}
   .ok{border-left:4px solid #2C9F2C !important;}
 </style></head><body><div class="wrap">
-<h1>Round 2 命中骨架汇报（苯环间位 meta 生长）</h1>
-<div class="sub">fragment_grow · VAV1–CRBN 分子胶降解剂发现 · 以 Round 1 居首母核（谷氨酰亚胺–苯基）为起点，于苯环间位定向片段生长</div>
+<h1>Round 2 Hit Scaffold Report (phenyl meta growth)</h1>
+<div class="sub">fragment_grow · VAV1–CRBN molecular glue degrader discovery · starting from the Round 1 top core (glutarimide-phenyl), directed fragment growth at the phenyl meta position</div>
 
 <div class="cards">
-  <div class="card"><div class="n">%d</div><div class="l">Round 2 已对接分子（三库汇总）</div></div>
-  <div class="card"><div class="n">%d</div><div class="l">唯一 Murcko 骨架数</div></div>
-  <div class="card"><div class="n">%.0f%%</div><div class="l">间位(meta)生长占比（可判定）</div></div>
+  <div class="card"><div class="n">%d</div><div class="l">Round 2 docked molecules (three libraries merged)</div></div>
+  <div class="card"><div class="n">%d</div><div class="l">unique Murcko scaffolds</div></div>
+  <div class="card"><div class="n">%.0f%%</div><div class="l">meta growth fraction (assignable)</div></div>
 </div>
 
 <div class="sec">
-  <h2>方法概要</h2>
+  <h2>Method Summary</h2>
   <p style="font-size:13px;line-height:1.7;margin:0 0 6px;">
-  以 Round 1 居首母核 <b>谷氨酰亚胺–苯基（MRT-6160 型，理想代表）</b> 固定构象，在<b>苯环间位 (meta)</b>
-  设置虚拟生长锚点（dummy），对三库（FC/LC/BB）Round 1 筛选后的 dummy 片段集分别做
-  <b>连接 → 口袋约束对接</b>，汇总后做 Murcko 骨架聚类并按数量/最佳对接分排序。
-  源库分布：%s。</p>
-  <div class="note">生长位点核验：以谷氨酰亚胺连接点为基准，统计第二取代基 R 在苯环上的环上拓扑距离
-  （1=邻位/ortho，2=间位/meta，3=对位/para）。主导位点为 <b>%s</b>，与设定（间位）%s。</div>
+  Using the Round 1 top core <b>glutarimide-phenyl (MRT-6160 type, ideal representative)</b> with fixed conformation, a virtual growth anchor (dummy)
+  was placed at the <b>phenyl meta position</b>, and the dummy fragment sets of the three libraries (FC/LC/BB) after Round 1 screening each underwent
+  <b>linkage → pocket-constrained docking</b>; the results were merged and clustered by Murcko scaffold and ranked by count / best docking score.
+  Source library distribution: %s.</p>
+  <div class="note">Growth position verification: relative to the glutarimide attachment point, the ring topological distance of the second substituent R on the phenyl ring is counted
+  (1=ortho, 2=meta, 3=para). The dominant position is <b>%s</b>, which %s the set position (meta).</div>
 </div>
 
 <div class="sec">
-  <h2>生长位点分布（间/邻/对）</h2>
+  <h2>Growth Position Distribution (meta/ortho/para)</h2>
   <div class="grid2"><div class="item"><img src="data:image/png;base64,%s" alt="position dist"/></div></div>
 </div>
 
 <div class="sec">
-  <h2>排序图表</h2>
+  <h2>Ranking Charts</h2>
   <div class="grid2">
     <div class="item"><img src="data:image/png;base64,%s" alt="by count"/></div>
     <div class="item"><img src="data:image/png;base64,%s" alt="by score"/></div>
   </div>
-  <div class="note">左：按出现数量排名的前 12 骨架；右：按最佳（最低）对接分排名的前 12 骨架。</div>
+  <div class="note">Left: top 12 scaffolds by occurrence count; right: top 12 scaffolds by best (lowest) docking score.</div>
 </div>
 
 <div class="sec">
-  <h2>表 1 · 按数量排序（全部 %d 个唯一骨架）</h2>
-  <table><thead><tr><th>排名</th><th>骨架</th><th>数量</th><th>均分</th><th><b>最佳分</b></th><th>最差分</th></tr></thead>
+  <h2>Table 1 · ranked by count (all %d unique scaffolds)</h2>
+  <table><thead><tr><th>Rank</th><th>Scaffold</th><th>Count</th><th>Mean Score</th><th><b>Best Score</b></th><th>Worst Score</th></tr></thead>
   <tbody>%s</tbody></table>
 </div>
 
 <div class="sec">
-  <h2>表 2 · 按最佳对接分排序（全部 %d 个唯一骨架）</h2>
-  <table><thead><tr><th>排名</th><th>骨架</th><th>数量</th><th>均分</th><th><b>最佳分</b></th><th>最差分</th></tr></thead>
+  <h2>Table 2 · ranked by best docking score (all %d unique scaffolds)</h2>
+  <table><thead><tr><th>Rank</th><th>Scaffold</th><th>Count</th><th>Mean Score</th><th><b>Best Score</b></th><th>Worst Score</th></tr></thead>
   <tbody>%s</tbody></table>
 </div>
 
 <div class="note">
-  <b>结论：</b>Round 2 三库汇总 %d 个已对接分子共得到 %d 个唯一 Murcko 骨架；生长位点以
-  <b>%s</b> 主导（间位占比 %.0f%%），定向间位生长策略收敛性良好。
+  <b>Conclusion:</b> Round 2 merged %d docked molecules from three libraries, yielding %d unique Murcko scaffolds; the growth position is dominated by
+  <b>%s</b> (meta fraction %.0f%%), and the directed meta growth strategy converges well.
 </div>
 </div></body></html>""" % (
     total, n_unique, meta_pct,
-    lib_line, dom_name, ("一致" if dom_pos == 2 else "不符"),
+    lib_line, dom_name, ("matches" if dom_pos == 2 else "does not match"),
     pos_b64, count_b64, score_b64,
     n_unique, "".join(row_html(r, "count") for r in by_count),
     n_unique, "".join(row_html(r, "score") for r in by_score),

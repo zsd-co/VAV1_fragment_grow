@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""Round 2 续跑：跳过 connect（复用已恢复的 connected2_*.sdf 间位生长产物），
-直接重跑「相似性预过滤 → 键长键角约束对接 → 0.7/0.3 综合评分 → 每库前100
-→ 合并 → Murcko 聚类排序」。
+"""Round 2 resume: skip connect (reuse the recovered connected2_*.sdf meta-position grown
+products) and directly re-run "similarity prefilter -> bond-length/bond-angle constrained
+docking -> 0.7/0.3 composite scoring -> top 100 per library -> merge -> Murcko clustering
+ranking".
 
-用法：
+Usage:
   python Scripts/resume_round2.py [--jobs 10] [--sim-top 1000] [--top-per-lib 100]
 """
 import os
@@ -45,14 +46,14 @@ def classify(smi):
     g = m.HasSubstructMatch(GLUT)
     a = m.HasSubstructMatch(ARYL)
     if g and a:
-        return "glutarimide-aryl (谷氨酰亚胺-苯基/MRT-6160向)"
+        return "glutarimide-aryl (glutarimide-phenyl / MRT-6160 direction)"
     if g:
-        return "glutarimide-其他"
+        return "glutarimide-other"
     return "other"
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Round 2 续跑（跳过 connect）")
+    ap = argparse.ArgumentParser(description="Round 2 resume (skip connect)")
     ap.add_argument("--jobs", type=int, default=10)
     ap.add_argument("--sim-top", type=int, default=3000)
     ap.add_argument("--top-per-lib", type=int, default=100)
@@ -60,19 +61,19 @@ def main():
     ap.add_argument("--w-sim", type=float, default=0.5)
     ap.add_argument("--w-dock", type=float, default=0.5)
     ap.add_argument("--libs", nargs="*", default=None)
-    ap.add_argument("--no-exclude-scaffold", action="store_true", help="关闭模板母核剔除")
+    ap.add_argument("--no-exclude-scaffold", action="store_true", help="disable template-core exclusion")
     args = ap.parse_args()
 
     fpgen = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
     _, active_fps, _ = ranking.load_active_fps(ACTIVE_SDF, fpgen)
-    logger.info("活性模板 %d 个", len(active_fps))
+    logger.info("%d active templates", len(active_fps))
 
-    # 提取模板差异母核（吲哚/吡啶/吡唑等杂芳环系），round2 相似性计算/排序时剔除
+    # extract template differential cores (heteroaromatic ring systems such as indole/pyridine/pyrazole), excluded during round2 similarity computation/ranking
     exclude_scaffolds = None
     if not args.no_exclude_scaffold:
         exclude_scaffolds, scaff_desc = ranking.extract_template_scaffolds(ACTIVE_SDF)
         if exclude_scaffolds:
-            logger.info("模板差异母核 %d 个（将剔除）: %s",
+            logger.info("%d template differential cores (will be excluded): %s",
                         len(exclude_scaffolds), ", ".join(scaff_desc))
 
     libs = args.libs or LIBS
@@ -82,25 +83,25 @@ def main():
     for lib in libs:
         connected2 = os.path.join(ROUND2_DIR, "connected2_%s.sdf" % lib)
         if not os.path.exists(connected2):
-            logger.warning("[%s] connected2 缺失，跳过", lib)
+            logger.warning("[%s] connected2 missing, skip", lib)
             continue
         sim_sdf = os.path.join(ROUND2_DIR, "connected2_filtered_%s.sdf" % lib)
         docked2 = os.path.join(ROUND2_DIR, "docked2_%s.sdf" % lib)
 
-        # 1) 相似性预过滤（剔除模板母核）
+        # 1) similarity prefilter (exclude template cores)
         kept = ranking.filter_by_similarity(connected2, sim_sdf, args.sim_top, fpgen, active_fps,
                                             exclude_scaffolds=exclude_scaffolds)
-        logger.info("[%s] 相似性预过滤：进入对接=%d（active 前 %d，剔除模板母核）", lib, kept, args.sim_top)
+        logger.info("[%s] similarity prefilter: entered docking=%d (top %d of active, template cores excluded)", lib, kept, args.sim_top)
 
-        # 2) 键长键角约束对接
+        # 2) bond-length/bond-angle constrained docking
         t1 = time.time()
         dock_run(PDB, sim_sdf, docked2, jobs=args.jobs,
                  extra_confs=16, extra_conf_top=2000, seed=42,
                  relax=True, relax_iters=150, max_iters=500,
                  biaryl_steps=24, aliphatic_steps=12)
-        logger.info("[%s] 对接耗时 %.1fs", lib, time.time() - t1)
+        logger.info("[%s] docking took %.1fs", lib, time.time() - t1)
 
-        # 3) 综合评分取前 top_per_lib（剔除模板母核）
+        # 3) composite scoring, keep top top_per_lib (exclude template cores)
         ranked = ranking.composite_rank(docked2, fpgen, active_fps,
                                         w_sim=args.w_sim, w_dock=args.w_dock,
                                         exclude_scaffolds=exclude_scaffolds)
@@ -114,16 +115,16 @@ def main():
             m.SetProp("composite_score", "%.6f" % comp)
             w.write(m)
         w.close()
-        logger.info("[%s] 综合评分：候选=%d 取前%d → %s", lib, len(ranked), len(chosen), top_sdf)
+        logger.info("[%s] composite scoring: candidates=%d keep top %d -> %s", lib, len(ranked), len(chosen), top_sdf)
         docked_list.append(top_sdf)
 
-    # 4) 汇总分子级 top100 合并（保留原产物）；骨架排名改读各库 docked2 所有负分分子
+    # 4) aggregate molecule-level top100 merge (keep original products); scaffold ranking instead reads all negatively-scored molecules from each library's docked2
     combined = []
     for d in docked_list:
         for m in Chem.SDMolSupplier(d, removeHs=False):
             if m is not None and m.HasProp("docking_score"):
                 combined.append(m)
-    logger.info("Round 2 汇总 top%d 分子 %d 个（%d 库各前 %d）",
+    logger.info("Round 2 aggregated top%d: %d molecules (%d libraries, top %d each)",
                 args.top_per_lib, len(combined), len(docked_list), args.top_per_lib)
 
     combined_sdf = os.path.join(ROUND2_DIR, "docked2_combined.sdf")
@@ -132,7 +133,7 @@ def main():
         w.write(m)
     w.close()
 
-    # 骨架排名：读各库 docked2 所有负分分子，用加权总分规则
+    # scaffold ranking: read all negatively-scored molecules from each library's docked2 and use the weighted total-score rule
     all_neg = []
     for lib in libs:
         docked2 = os.path.join(ROUND2_DIR, "docked2_%s.sdf" % lib)
@@ -141,7 +142,7 @@ def main():
         for m in Chem.SDMolSupplier(docked2, removeHs=False):
             if m is not None and m.HasProp("docking_score"):
                 all_neg.append(m)
-    logger.info("Round 2 骨架排名：读入 docked2 分子 %d 个（内部过滤负分）", len(all_neg))
+    logger.info("Round 2 scaffold ranking: loaded %d docked2 molecules (negatives filtered internally)", len(all_neg))
 
     ranked_scaf = ranking.weighted_scaffold_rank(
         all_neg, fpgen, active_fps,
@@ -158,12 +159,12 @@ def main():
                 r, smi, st["count"], st["count_score"], st["mean_dock"],
                 st["dock_norm"], st["mean_sim"], st["total"]))
 
-    logger.info("=== Round 2 命中前 %d 骨架（count分 + 2.0*dock_norm + 0.5*mean_sim）===", args.top_k)
+    logger.info("=== Round 2 top %d hit scaffolds (count_score + 2.0*dock_norm + 0.5*mean_sim) ===", args.top_k)
     for r, (smi, st) in enumerate(top, 1):
-        logger.info("  #%2d count=%3d count分=%.3f mean_dock=%7.2f mean_sim=%.3f total=%.3f [%s] %s",
+        logger.info("  #%2d count=%3d count_score=%.3f mean_dock=%7.2f mean_sim=%.3f total=%.3f [%s] %s",
                     r, st["count"], st["count_score"], st["mean_dock"], st["mean_sim"], st["total"],
                     classify(smi)[:20], smi[:64])
-    logger.info("Round 2 续跑总耗时 %.1fs", time.time() - t0)
+    logger.info("Round 2 resume total time %.1fs", time.time() - t0)
     print("ROUND2 RESUME DONE ->", csv_path)
 
 

@@ -14,10 +14,10 @@ logger = logging.getLogger(__name__)
 
 
 def parse_pdb_ligand(pdb_file: str) -> Tuple[List[str], List[str]]:
-    """从 PDB 文件读取 HETATM（配体）和 ATOM（蛋白）记录。
+    """Read HETATM (ligand) and ATOM (protein) records from a PDB file.
 
     Args:
-        pdb_file: PDB 文件路径
+        pdb_file: path to the PDB file
 
     Returns:
         (ligand_atoms_lines, protein_atoms_lines)
@@ -51,9 +51,10 @@ def get_ligand_center(ligand_coords: np.ndarray) -> np.ndarray:
 
 
 def extract_pocket_atoms(protein_coords: np.ndarray, center: np.ndarray, radius: float = 18.0) -> np.ndarray:
-    """根据中心点选择口袋内的蛋白原子。
+    """Select protein atoms within the pocket around a center point.
 
-    可通过 `process(..., radius=...)` 或命令行参数 `--radius` 修改该半径。
+    The radius can be changed via `process(..., radius=...)` or the `--radius`
+    command-line argument.
     """
     if protein_coords.size == 0:
         return protein_coords
@@ -63,10 +64,11 @@ def extract_pocket_atoms(protein_coords: np.ndarray, center: np.ndarray, radius:
 
 
 def filter_out_metals_and_waters(atom_lines: Iterable[str]) -> List[str]:
-    """从 PDB 行中过滤出金属原子和水分子（如 HOH / WAT）。
+    """Filter out metal atoms and water molecules (e.g. HOH / WAT) from PDB lines.
 
-    规则：检查残基名（line[17:20]）和元素列（line[76:78]），移除匹配项。
-    对无法解析的行保持原样以避免误删。
+    Rule: check the residue name (line[17:20]) and the element column (line[76:78])
+    and remove matching entries. Lines that cannot be parsed are kept as-is to
+    avoid accidental deletion.
     """
     metals = {
         'LI', 'NA', 'K', 'RB', 'CS', 'BE', 'MG', 'CA', 'SR', 'BA', 'SC', 'TI', 'V', 'CR', 'MN', 'FE', 'CO', 'NI',
@@ -103,12 +105,12 @@ def generate_grid_points(center: np.ndarray, radius: float, spacing: float = 1.0
 
 
 def exclude_vdw_conflicts(grid_points: np.ndarray, pocket_atoms: np.ndarray, vdw_cutoff: float = 2.0) -> np.ndarray:
-    """剔除与蛋白原子距离小于 vdw_cutoff 的网格点（numpy 向量化实现）。"""
+    """Remove grid points closer than vdw_cutoff to any protein atom (numpy-vectorized)."""
     if grid_points.size == 0:
         return grid_points
     if pocket_atoms.size == 0:
         return grid_points
-    # 分块广播，避免 (N, M) 距离矩阵过大
+    # Broadcast in chunks to avoid an overly large (N, M) distance matrix
     keep_mask = np.ones(len(grid_points), dtype=bool)
     chunk = 4096
     for start in range(0, len(grid_points), chunk):
@@ -124,21 +126,23 @@ def detect_solvent_exposed_points(cavity_points: np.ndarray,
                                   max_check_dist: float = 8.0,
                                   step: float = 2.0,
                                   open_fraction_threshold: float = 0.9) -> np.ndarray:
-    """检测哪些网格点是完全暴露于溶剂区的。
+    """Detect which grid points are fully solvent-exposed.
 
-    方法：对每个网格点沿多个方向（26 个方向：-1/0/1 组合）向外采样，多步检查；
-    若在大多数方向上（> open_fraction_threshold）在 max_check_dist 范围内均未遇到蛋白原子阻挡
-    则认为该点暴露于溶剂区。
+    Method: for each grid point, sample outward along multiple directions
+    (26 directions: all -1/0/1 combinations) in multiple steps; if in most
+    directions (> open_fraction_threshold) no protein atom blocks within
+    max_check_dist, the point is considered solvent-exposed.
 
-    返回：布尔数组，长度与 `cavity_points` 相同，True 表示对应点暴露。
+    Returns: a boolean array with the same length as `cavity_points`, where
+    True means the corresponding point is exposed.
     """
     if cavity_points.size == 0:
         return np.array([], dtype=bool)
     if pocket_atoms.size == 0:
-        # 没有蛋白，所有点都暴露
+        # No protein present, so all points are exposed
         return np.ones(len(cavity_points), dtype=bool)
 
-    # 生成 26 个方向向量
+    # Generate 26 direction vectors
     dirs = []
     for dx in (-1, 0, 1):
         for dy in (-1, 0, 1):
@@ -155,7 +159,7 @@ def detect_solvent_exposed_points(cavity_points: np.ndarray,
     exposed_flags = np.zeros(len(cavity_points), dtype=bool)
     sample_steps = np.arange(step, max_check_dist + 1e-6, step)
 
-    # 预展开采样点：(P, D, S, 3)，P=点数分块, D=26 方向, S=步数
+    # Pre-expand sample points: (P, D, S, 3), P=point chunk, D=26 directions, S=steps
     chunk = 256
     for start in range(0, len(cavity_points), chunk):
         pts = cavity_points[start:start + chunk]              # (p, 3)
@@ -181,18 +185,21 @@ def create_rdkit_virtual_molecule(points: np.ndarray) -> Chem.Mol:
 
 
 def try_form_c_o_double_bonds(mol: Chem.Mol, enabled: bool = True) -> Chem.Mol:
-    """尝试将 PDB 解析中丢失键级的 C-O 单键升级为 C=O 双键。
+    """Attempt to upgrade C-O single bonds whose bond order was lost during PDB
+    parsing to C=O double bonds.
 
-    说明：PDB 的 HETATM 记录不含键级信息，像 glutarimide 这样的环酰亚胺
-    会被解析成 C-OH（如 9NFR 配体解析为 OC1CCCC(O)N1），因此该步骤默认
-    开启，是恢复正确化学的关键。每次转换都会被 sanitize 校验（价态非法
-    则回退），并记录日志；可通过 enabled=False 显式关闭。
+    Note: PDB HETATM records carry no bond-order information, so cyclic imides
+    such as glutarimide get parsed as C-OH (e.g. the 9NFR ligand is parsed as
+    OC1CCCC(O)N1). This step is therefore enabled by default and is key to
+    recovering the correct chemistry. Every conversion is validated by sanitize
+    (rolled back on invalid valence) and logged; it can be explicitly disabled
+    with enabled=False.
     """
     if not enabled:
         return mol
     rw = Chem.RWMol(mol)
     modified = 0
-    # 逐一尝试将单键 C-O 升级为双键
+    # Try upgrading each single C-O bond to a double bond one by one
     for bond in list(rw.GetBonds()):
         if bond.GetBondType() != Chem.BondType.SINGLE:
             continue
@@ -211,13 +218,14 @@ def try_form_c_o_double_bonds(mol: Chem.Mol, enabled: bool = True) -> Chem.Mol:
         except Exception:
             continue
     if modified:
-        logger.info("C-O -> C=O 键级修复：共升级 %d 个键（每个转换均通过 sanitize 校验）", modified)
+        logger.info("C-O -> C=O bond-order repair: upgraded %d bond(s) in total (each conversion passed sanitize validation)", modified)
         return rw.GetMol()
     return mol
 
 
 def detect_aromatic_candidate_rings(mol: Chem.Mol) -> List[List[int]]:
-    """检测可能是芳香环的 5/6 元环（不限于全碳苯环，含杂芳/稠环）。"""
+    """Detect 5/6-membered rings that may be aromatic (not limited to all-carbon
+    benzene rings; includes heteroaromatic / fused rings)."""
     rings = []
     if mol is None:
         return rings
@@ -225,21 +233,23 @@ def detect_aromatic_candidate_rings(mol: Chem.Mol) -> List[List[int]]:
     for ring in ri.AtomRings():
         if len(ring) not in (5, 6):
             continue
-        # 已是芳香环则跳过
+        # Skip rings that are already aromatic
         if all(mol.GetAtomWithIdx(i).GetIsAromatic() for i in ring):
             continue
         atoms = [mol.GetAtomWithIdx(i) for i in ring]
-        # 环上原子价态均 <= 3（无饱和 sp3 季碳）才尝试芳香化
+        # Only attempt aromatization if all ring-atom valences are <= 3 (no saturated sp3 quaternary carbon)
         if all(a.GetTotalValence() <= 3 for a in atoms):
             rings.append(list(ring))
     return rings
 
 
 def fix_benzene_bond_orders(mol: Chem.Mol) -> Chem.Mol:
-    """芳香性修复（原版只处理全碳 6 元苯环，漏掉杂芳/稠环）。
+    """Aromaticity repair (the original version only handled all-carbon 6-membered
+    benzene rings, missing heteroaromatic / fused rings).
 
-    现改为：对所有 5/6 元候选环统一尝试芳香化，sanitize 失败自动回退。
-    保留旧函数名以兼容既有调用。
+    Now changed to: attempt aromatization uniformly on all 5/6-membered candidate
+    rings, with automatic rollback if sanitize fails. The old function name is
+    kept for backward compatibility with existing callers.
     """
     if mol is None:
         return mol
@@ -265,10 +275,10 @@ def fix_benzene_bond_orders(mol: Chem.Mol) -> Chem.Mol:
         try:
             newm = rw.GetMol()
             Chem.SanitizeMol(newm)
-            logger.debug("芳香环修复：芳香化 %d 个 5/6 元环", len(cand_rings))
+            logger.debug("Aromatic ring repair: aromatized %d 5/6-membered ring(s)", len(cand_rings))
             return newm
         except Exception as e:
-            logger.warning("芳香化尝试失败，保留原始键级 (%s)", e)
+            logger.warning("Aromatization attempt failed, keeping original bond orders (%s)", e)
             return mol
     return mol
 
@@ -278,22 +288,23 @@ def get_ligand_mol_from_pdb(ligand_atoms: List[str]) -> Optional[Chem.Mol]:
     mol = rdmolfiles.MolFromPDBBlock(pdb_str, sanitize=True, removeHs=False)
     if mol is None:
         return mol
-    # 兜底：PDB 配体常不含显式 H（多数晶体结构未解析 H）。
-    # 旧版遇到无 H 配体直接 RuntimeError，这里用 AddHs(addCoords=True)
-    # 依几何环境补氢后继续，保证流程可用。
+    # Fallback: PDB ligands often lack explicit H (most crystal structures do
+    # not resolve H). The old version raised RuntimeError on H-free ligands;
+    # here we add hydrogens via AddHs(addCoords=True) based on geometry and
+    # continue, keeping the workflow usable.
     if not get_hydrogen_atoms(mol):
-        logger.info("配体无显式氢，使用 AddHs(addCoords=True) 依构象补氢")
+        logger.info("Ligand has no explicit hydrogens; adding hydrogens via AddHs(addCoords=True) based on the conformer")
         mol = Chem.AddHs(mol, addCoords=True)
-    # PDB 中若混有缓冲小分子（EDO/DMS/SO4 等），保留重原子数最多的片段
+    # If the PDB also contains buffer small molecules (EDO/DMS/SO4 etc.), keep the fragment with the most heavy atoms
     try:
         frags = Chem.GetMolFrags(mol, asMols=True, sanitizeFrags=True)
         if len(frags) > 1:
             main = max(frags, key=lambda m: m.GetNumHeavyAtoms())
-            logger.info("配体含 %d 个片段，保留最大片段 (%s)", len(frags),
+            logger.info("Ligand contains %d fragment(s); keeping the largest fragment (%s)", len(frags),
                         Chem.MolToSmiles(Chem.RemoveHs(main))[:60])
             mol = main
     except Exception as e:
-        logger.warning("配体片段筛选失败，保留原始分子 (%s)", e)
+        logger.warning("Ligand fragment selection failed, keeping the original molecule (%s)", e)
     return mol
 
 
@@ -315,12 +326,15 @@ def score_hydrogens(mol: Chem.Mol,
                     pocket_atoms: Optional[np.ndarray] = None,
                     vdw_cutoff: float = 2.0,
                     clash_penalty: float = 999999.0) -> List[int]:
-    """对氢原子进行打分；若靠近被标记为完全溶剂暴露的虚拟原子，会按 `exposed_penalty` 进行惩罚。
+    """Score hydrogens; those near virtual atoms flagged as fully solvent-exposed
+    are penalized by `exposed_penalty`.
 
-    若提供 pocket_atoms（蛋白原子坐标），先检查 H 到最近蛋白原子的距离：
-    距离 < vdw_cutoff 视为 vdW 冲突，直接淘汰（得分设为 -clash_penalty，避免被 argmax 选中）。
+    If pocket_atoms (protein atom coordinates) is provided, first check the
+    distance from H to the nearest protein atom: if distance < vdw_cutoff it is
+    treated as a vdW clash and eliminated directly (score set to -clash_penalty
+    so it is not picked by argmax).
 
-    返回整型分数列表。
+    Returns a list of integer scores.
     """
     conf = mol.GetConformer()
     scores = []
@@ -333,7 +347,7 @@ def score_hydrogens(mol: Chem.Mol,
     has_pocket = pocket_atoms is not None and len(pocket_atoms) > 0
     for idx in h_indices:
         h_pos = np.array(conf.GetAtomPosition(idx))
-        # vdW 冲突：H 与最近蛋白原子距离 < vdw_cutoff 则直接淘汰
+        # vdW clash: if H is closer than vdw_cutoff to the nearest protein atom, eliminate it directly
         if has_pocket:
             dmin = float(np.linalg.norm(pocket_atoms - h_pos, axis=1).min())
             if dmin < vdw_cutoff:
@@ -343,7 +357,7 @@ def score_hydrogens(mol: Chem.Mol,
         nearby_mask = dists < radius
         nearby_count = int(np.sum(nearby_mask))
         exposed_count = int(np.sum(exposure_flags & nearby_mask))
-        # 总分为邻近虚拟点数，减去暴露点的惩罚
+        # Total score = number of nearby virtual atoms, minus the penalty for exposed points
         score = int(nearby_count - exposed_count * exposed_penalty)
         if score < 0:
             score = 0
@@ -354,15 +368,21 @@ def score_hydrogens(mol: Chem.Mol,
 def growth_free_space(mol: Chem.Mol, c_idx: int, h_idx: int, pocket_atoms: np.ndarray,
                       cyl_radius: float = 1.0, center: Optional[np.ndarray] = None,
                       sphere_radius: float = 18.0, step: float = 0.2) -> float:
-    """沿 C→H 延伸方向生长一个半径 cyl_radius(1 Å) 的圆柱，中心轴 = 延伸方向。
+    """Grow a cylinder of radius cyl_radius (1 Å) along the C→H extension
+    direction, with its central axis = the extension direction.
 
-    生长范围限制在以 center 为中心、sphere_radius 半径的球体内：圆柱沿延伸方向
-    生长到球体边界即停止（超出部分不再生长）。
-    判定圆柱是否撞到蛋白原子：蛋白原子到中心轴的垂线距离 < cyl_radius（进入圆柱内）
-    且轴向投影 > 0（在 H 前方）即视为碰撞；撞到则停止生长。
-    步长 step(0.2 Å) 用于离散化自由空间。
+    Growth is confined to a sphere centered at center with radius sphere_radius:
+    the cylinder grows along the extension direction until it reaches the sphere
+    boundary and then stops (no growth beyond it).
+    Collision detection against protein atoms: a protein atom is considered a
+    collision if its perpendicular distance to the central axis < cyl_radius
+    (inside the cylinder) and its axial projection > 0 (in front of H); growth
+    stops at the collision point. The step size step (0.2 Å) discretizes the
+    free space.
 
-    返回自由空间长度：圆柱从 H 起沿延伸方向能延伸多远（撞蛋白则停于撞点，否则到球体边界）。
+    Returns the free-space length: how far the cylinder can extend from H along
+    the extension direction (stopping at the collision point on contact, or at
+    the sphere boundary otherwise).
     """
     conf = mol.GetConformer()
     cp = np.array(conf.GetAtomPosition(c_idx), dtype=float)
@@ -372,7 +392,7 @@ def growth_free_space(mol: Chem.Mol, c_idx: int, h_idx: int, pocket_atoms: np.nd
     if n < 1e-6:
         return 0.0
     v = v / n
-    # 到球体边界的最大延伸距离 t_ball（解 |hp + v*t - center| = sphere_radius 的正根）
+    # Maximum extension distance to the sphere boundary t_ball (positive root of |hp + v*t - center| = sphere_radius)
     if center is not None:
         w = hp - np.asarray(center, dtype=float)
         b = float(w @ v)
@@ -385,15 +405,15 @@ def growth_free_space(mol: Chem.Mol, c_idx: int, h_idx: int, pocket_atoms: np.nd
         t_ball = sphere_radius
     if pocket_atoms is None or len(pocket_atoms) == 0:
         return t_ball
-    w2 = pocket_atoms - hp                                   # 蛋白原子相对 H 的向量 (N,3)
-    t = w2 @ v                                               # 轴向投影 (N,)
-    perp = np.linalg.norm(w2 - np.outer(t, v), axis=1)       # 到中心轴垂线距离 (N,)
-    in_cyl = (t > 0) & (t < t_ball) & (perp < cyl_radius)    # 球体内进入圆柱的蛋白原子
+    w2 = pocket_atoms - hp                                   # protein-atom vectors relative to H (N,3)
+    t = w2 @ v                                               # axial projections (N,)
+    perp = np.linalg.norm(w2 - np.outer(t, v), axis=1)       # perpendicular distances to central axis (N,)
+    in_cyl = (t > 0) & (t < t_ball) & (perp < cyl_radius)    # protein atoms inside the cylinder within the sphere
     if in_cyl.any():
-        free_len = float(t[in_cyl].min())                    # 第一个撞到蛋白的轴向距离
+        free_len = float(t[in_cyl].min())                    # axial distance of the first protein collision
     else:
         free_len = t_ball
-    free_len = (free_len // step) * step                     # 按步长离散
+    free_len = (free_len // step) * step                     # discretize by step size
     return free_len
 
 
@@ -401,17 +421,20 @@ def fused_growth_score(mol: Chem.Mol, h_indices: List[int], cavity_points: np.nd
                        pocket_atoms: np.ndarray, h_radius: float = 5.0,
                        cyl_radius: float = 1.0, center: Optional[np.ndarray] = None,
                        sphere_radius: float = 18.0, step: float = 0.2) -> List[dict]:
-    """融合打分：延伸方向自由空间(归一化) + 腔体邻近点(归一化)，等权相加。
+    """Fused scoring: extension-direction free space (normalized) + cavity
+    neighboring points (normalized), summed with equal weight.
 
-    对每个候选 H：
-      free_len = growth_free_space(...)（沿 C→H 延伸方向、半径 cyl_radius 圆柱在球体内的延伸长度）
-      nearby   = H 周围 h_radius 半径内的腔体网格点数
-    淘汰规则：
-      - free_len < cyl_radius：圆柱延伸不到自身半径就撞蛋白 → 淘汰（长不出去）
-    融合（仅对未淘汰者归一化）：
+    For each candidate H:
+      free_len = growth_free_space(...) (extension length, within the sphere,
+                 of a cylinder of radius cyl_radius along the C→H extension direction)
+      nearby   = number of cavity grid points within h_radius around H
+    Elimination rule:
+      - free_len < cyl_radius: the cylinder hits protein before reaching its own
+        radius → eliminated (cannot grow out)
+    Fusion (normalized over non-eliminated entries only):
       score_i = free_len_i / max(free_len)  +  nearby_i / max(nearby)
 
-    返回结果列表，每项 dict：{h, free_len, nearby, score, elim, reason}。
+    Returns a list of results, each a dict: {h, free_len, nearby, score, elim, reason}.
     """
     conf = mol.GetConformer()
     results = []
@@ -454,13 +477,16 @@ def select_growth_h(mol: Chem.Mol, h_candidates: List[int], pocket_atoms: np.nda
                     center: Optional[np.ndarray] = None, radius: float = 18.0,
                     spacing: float = 1.0, vdw_cutoff: float = 2.0, h_radius: float = 5.0,
                     cyl_radius: float = 1.0, step: float = 0.2) -> Tuple[Optional[int], List[dict]]:
-    """用融合打分(延伸自由空间+腔体邻近点)从候选 H 中选出最优生长锚点。
+    """Select the best growth anchor from candidate H atoms using fused scoring
+    (extension free space + cavity neighboring points).
 
-    mol：含 H、含 3D 构象的分子；h_candidates：候选 H 原子索引列表；
-    pocket_atoms：口袋蛋白原子坐标 (N,3)；center：网格中心（默认分子重原子质心）；
-    radius：既是网格半径也是延伸生长的球体半径（超出即停止生长）。
+    mol: molecule with hydrogens and a 3D conformer; h_candidates: list of
+    candidate H atom indices; pocket_atoms: pocket protein atom coordinates
+    (N,3); center: grid center (default: heavy-atom centroid of the molecule);
+    radius: both the grid radius and the sphere radius for extension growth
+    (growth stops beyond it).
 
-    返回 (best_h_idx, results)；无可用位点时 best_h_idx 为 None。
+    Returns (best_h_idx, results); best_h_idx is None when no site is available.
     """
     conf = mol.GetConformer()
     if center is None:
@@ -505,15 +531,17 @@ def process(pdb_file: Optional[str] = None,
             form_c_o_double_bonds: bool = True,
             input_reader: Optional[Callable[[str], Tuple[List[str], List[str]]]] = None,
             output_writer: Optional[Callable[[Chem.Mol, str], None]] = None) -> Tuple[Optional[Chem.Mol], Optional[Chem.Mol]]:
-    """主处理函数。
+    """Main processing function.
 
-    参数说明（可通过传入自定义函数修改输入/输出行为）：
-    - `input_reader(pdb_file)` 应返回 `(ligand_atoms_lines, protein_atoms_lines)`。
-      默认使用 `parse_pdb_ligand` 从文件读取。
-    - `output_writer(mol, filename)` 用于写出结果分子。默认使用 `write_mol_to_sdf`。
-    - `radius` 控制 `extract_pocket_atoms` 的口袋半径。
+    Parameter notes (input/output behavior can be customized by passing custom
+    functions):
+    - `input_reader(pdb_file)` should return `(ligand_atoms_lines, protein_atoms_lines)`.
+      Defaults to reading from a file via `parse_pdb_ligand`.
+    - `output_writer(mol, filename)` is used to write the result molecule.
+      Defaults to `write_mol_to_sdf`.
+    - `radius` controls the pocket radius for `extract_pocket_atoms`.
 
-    返回值： (原始 ligand mol, new mol with dummy)；若失败返回 (None, None)
+    Returns: (original ligand mol, new mol with dummy); returns (None, None) on failure.
     """
     if input_reader is None:
         if pdb_file is None:
@@ -522,7 +550,7 @@ def process(pdb_file: Optional[str] = None,
     else:
         ligand_atoms, protein_atoms = input_reader(pdb_file)
 
-    # 过滤掉金属原子和水分子，避免在口袋网格或后续化学处理时出现干扰
+    # Filter out metal atoms and water molecules to avoid interference in the pocket grid or downstream chemistry
     ligand_atoms = filter_out_metals_and_waters(ligand_atoms)
     protein_atoms = filter_out_metals_and_waters(protein_atoms)
 
@@ -537,7 +565,7 @@ def process(pdb_file: Optional[str] = None,
     cavity_points = exclude_vdw_conflicts(grid_points, pocket_atoms, vdw_cutoff=vdw_cutoff)
     cavity_mol = create_rdkit_virtual_molecule(cavity_points)
 
-    # 检测哪些虚拟点暴露于溶剂区，用于后续对氢原子打分的惩罚
+    # Detect which virtual points are solvent-exposed, used later to penalize hydrogen scoring
     exposure_flags = detect_solvent_exposed_points(cavity_points,
                                                   pocket_atoms,
                                                   vdw_cutoff=vdw_cutoff,
@@ -549,11 +577,11 @@ def process(pdb_file: Optional[str] = None,
     if ligand_mol is None:
         raise RuntimeError('Failed to parse ligand molecule from PDB block')
 
-    # 修复苯环的键级/芳香性（若存在苯环）
+    # Repair benzene-ring bond orders / aromaticity (if benzene rings exist)
     try:
         ligand_mol = fix_benzene_bond_orders(ligand_mol)
     except Exception as e:
-        logger.warning("配体芳香性修复失败（继续后续流程）: %s", e)
+        logger.warning("Ligand aromaticity repair failed (continuing the workflow): %s", e)
 
     h_indices = get_hydrogen_atoms(ligand_mol)
     if not h_indices:
@@ -562,17 +590,17 @@ def process(pdb_file: Optional[str] = None,
     scores = score_hydrogens(ligand_mol, h_indices, cavity_points, exposure_flags=exposure_flags, radius=h_score_radius, exposed_penalty=exposed_penalty, pocket_atoms=pocket_atoms, vdw_cutoff=vdw_cutoff, clash_penalty=h_clash_penalty)
     best_idx = int(np.argmax(scores))
     best_h_idx = h_indices[best_idx]
-    logger.info("口袋网格 %d 点；配体共 %d 个 H，最佳生长锚点 H(idx=%d) 得分 %d",
+    logger.info("Pocket grid has %d point(s); ligand has %d H in total, best growth anchor H(idx=%d) with score %d",
                 len(cavity_points), len(h_indices), best_h_idx, scores[best_idx])
     new_mol = replace_h_with_dummy(ligand_mol, best_h_idx)
 
-    # 在写出之前尝试将可行的 C-O 单键升级为 C=O 双键（默认开启，恢复 PDB 丢失的键级）
+    # Before writing out, attempt to upgrade feasible C-O single bonds to C=O double bonds (enabled by default, recovering bond orders lost from PDB)
     new_mol = try_form_c_o_double_bonds(new_mol, enabled=form_c_o_double_bonds)
-    # 修复新分子中的芳香环键级（防止替换 H 后破坏芳香性）
+    # Repair aromatic-ring bond orders in the new molecule (to prevent broken aromaticity after H replacement)
     try:
         new_mol = fix_benzene_bond_orders(new_mol)
     except Exception as e:
-        logger.warning("产物芳香性修复失败（继续）: %s", e)
+        logger.warning("Product aromaticity repair failed (continuing): %s", e)
 
     if output_writer is None:
         write_mol_to_sdf(new_mol, output_sdf)
@@ -594,7 +622,7 @@ def _cli():
     parser.add_argument('--h-clash-penalty', type=float, default=999999.0,
                         help='Penalty when a H is in vdW clash with protein (distance < vdw-cutoff); large value = eliminate')
     parser.add_argument('--no-form-co', action='store_true',
-                        help='禁用 C-O -> C=O 键级修复（默认开启，用于恢复 PDB 丢失的键级）')
+                        help='Disable C-O -> C=O bond-order repair (enabled by default, used to recover bond orders lost from PDB)')
     args = parser.parse_args()
     process(pdb_file=args.pdb,
             output_sdf=args.out,

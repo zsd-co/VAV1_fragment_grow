@@ -24,18 +24,21 @@ def block_to_mol(block):
 
 
 def strip_salts_from_mol(mol, min_heavy_atoms: int = 3):
-    """移除分子中的盐类/辅基：保留重原子数最多的片段。
+    """Remove salts / counterions from a molecule: keep the fragment with the
+    most heavy atoms.
 
-    - 将分子分解为片段，选择重原子（atomic num > 1）数量最多的片段作为主要片段。
-    - 若主要片段重原子数小于 `min_heavy_atoms`，返回 None（认为无有效有机片段）。
-    返回处理后的 `mol`（已 sanitize），或 None。
+    - Decompose the molecule into fragments and select the one with the most
+      heavy atoms (atomic num > 1) as the main fragment.
+    - If the main fragment has fewer heavy atoms than `min_heavy_atoms`, return
+      None (treated as having no valid organic fragment).
+    Returns the processed `mol` (sanitized), or None.
     """
     if mol is None:
         return None
     try:
         frags = Chem.GetMolFrags(mol, asMols=True, sanitizeFrags=False)
     except Exception as e:
-        logger.warning("strip_salts: 片段分解失败，保留原分子 (%s)", e)
+        logger.warning("strip_salts: fragment decomposition failed, keeping the original molecule (%s)", e)
         return mol
     if not frags:
         return None
@@ -47,15 +50,15 @@ def strip_salts_from_mol(mol, min_heavy_atoms: int = 3):
     if heavy_count(main) < min_heavy_atoms:
         return None
 
-    # 尝试 sanitize 主片段
+    # Try to sanitize the main fragment
     try:
         Chem.SanitizeMol(main)
     except Exception:
         try:
             Chem.SanitizeMol(main, Chem.SANITIZE_ALL ^ Chem.SANITIZE_KEKULIZE)
-            logger.warning("strip_salts: sanitize 部分失败（跳过 kekulize），主片段已保留")
+            logger.warning("strip_salts: sanitize partially failed (skipping kekulize), the main fragment has been kept")
         except Exception as e:
-            logger.warning("strip_salts: 主片段 sanitize 失败，丢弃该分子 (%s)", e)
+            logger.warning("strip_salts: main fragment sanitize failed, discarding this molecule (%s)", e)
             return None
     return main
 
@@ -64,14 +67,15 @@ def filter_library(input_path, output_path, top=1000,
                    min_mw=100.0, max_mw=200.0,
                    max_rot=3, max_hdon=3, max_hacc=3, max_h=6,
                    max_clogp_abs=3.0, max_rings=3):
-    """按 QED/Lipinski 阈值预筛片段库（对齐论文：MW 100–200、rotB≤3、
-    HBD≤3、HBA≤3、rings≤3、|cLogP|≤3.0），按 QED 降序取 top。"""
+    """Pre-filter the fragment library by QED/Lipinski thresholds (aligned with
+    the paper: MW 100–200, rotB≤3, HBD≤3, HBA≤3, rings≤3, |cLogP|≤3.0), and
+    take the top by descending QED."""
     supplier = Chem.SDMolSupplier(input_path, removeHs=False)
     filtered = []
     for mol in supplier:
         if mol is None:
             continue
-        # 去除盐类/辅基，保留主要有机片段
+        # Remove salts / counterions, keeping the main organic fragment
         mol = strip_salts_from_mol(mol)
         if mol is None:
             continue
@@ -110,7 +114,7 @@ def _generate_3d_worker(args):
     mol = block_to_mol(block)
     if mol is None:
         return None
-    # 去除盐类后才生成 3D
+    # Generate 3D only after removing salts
     mol = strip_salts_from_mol(mol)
     if mol is None:
         return None
@@ -126,14 +130,14 @@ def _generate_3d_worker(args):
             if AllChem.MMFFHasAllMoleculeParams(m3d):
                 AllChem.MMFFOptimizeMolecule(m3d, maxIters=max_iters)
             else:
-                logger.debug("MMFF 参数缺失，改用 UFF 优化")
+                logger.debug("MMFF parameters missing, using UFF optimization instead")
                 AllChem.UFFOptimizeMolecule(m3d, maxIters=max_iters)
         except Exception as e:
-            logger.warning("构象优化失败（保留未优化构象）: %s", e)
+            logger.warning("Conformer optimization failed (keeping the unoptimized conformer): %s", e)
         m3d_no_h = Chem.RemoveHs(m3d)
         return mol_to_block(m3d_no_h)
     except Exception as e:
-        logger.warning("3D 构象生成失败，跳过该分子: %s", e)
+        logger.warning("3D conformer generation failed, skipping this molecule: %s", e)
         return None
 
 
@@ -163,7 +167,7 @@ def _replace_h_worker(block):
         return []
     results = []
     try:
-        # 去除盐类后再进行氢替换生成虚拟原子
+        # Remove salts before hydrogen replacement to generate dummy atoms
         mol = strip_salts_from_mol(mol)
         if mol is None:
             return []
@@ -175,7 +179,7 @@ def _replace_h_worker(block):
                 new_mol.GetAtomWithIdx(atom.GetIdx()).SetProp("dummyLabel", "*")
                 results.append(mol_to_block(Chem.RemoveHs(new_mol)))
     except Exception as e:
-        logger.warning("dummy 替换失败，跳过该分子: %s", e)
+        logger.warning("dummy replacement failed, skipping this molecule: %s", e)
         return []
     return results
 
@@ -213,15 +217,15 @@ def main():
     p.add_argument('--seed', type=int, default=42)
     p.add_argument('--max-iters', type=int, default=500)
     p.add_argument('--top', type=int, default=1000)
-    # 默认阈值对齐论文 QED/Lipinski 预筛：MW 100–200、rotB≤3、HBD≤3、HBA≤3、
-    # rings≤3、|cLogP|≤3.0（max-h 为 HBD+HBA 附加宽松上限，默认 6 即不生效）
+    # Default thresholds align with the paper's QED/Lipinski pre-filter: MW 100–200, rotB≤3, HBD≤3, HBA≤3,
+    # rings≤3, |cLogP|≤3.0 (max-h is an additional loose upper bound on HBD+HBA, default 6 means inactive)
     p.add_argument('--min-mw', type=float, default=100.0)
     p.add_argument('--max-mw', type=float, default=200.0)
     p.add_argument('--max-rot', type=int, default=3)
     p.add_argument('--max-hdon', type=int, default=3)
     p.add_argument('--max-hacc', type=int, default=3)
     p.add_argument('--max-h', type=int, default=6,
-                   help='HBD+HBA 上限（附加宽松过滤，默认 6 等效于不限制）')
+                   help='HBD+HBA upper bound (additional loose filter, default 6 is equivalent to no limit)')
     p.add_argument('--max-rings', type=int, default=3)
     p.add_argument('--max-clogp-abs', type=float, default=3.0)
     p.add_argument('--stages', type=str, default='all',

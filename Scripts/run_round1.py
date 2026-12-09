@@ -1,21 +1,24 @@
-"""Round 1（统一管线）—— 以 9NFR 的 glutarimide 为母核做定向片段生长 + 相似性预过滤 + 综合评分。
+"""Round 1 (unified pipeline) -- directed fragment growth on the 9NFR glutarimide core + similarity pre-filter + composite scoring.
 
-统一流程（与 Round 2 完全同构）：
-  对三个片段库（FC / LC / BB）各自：
-    1) QED/Lipinski 过滤 -> 3D -> 片段 dummy -> core（glutarimide 锚定）
-       -> 连接（dummy 融合，生长出产物）；
-    2) 相似性预过滤：与 lig/active.sdf 的最大 Tanimoto 取前 1000（每库单独排名）
-       进入对接；
-    3) 键长键角约束对接：glutarimide 对齐 + 固定药效团 MMFF 约束优化（键长键角约束、
-       片段空间位移贴合口袋）+ 碰撞惩罚；
-    4) 综合评分：每库内 sim / dock 各自 min-max 归一化，composite = 0.7*sim_norm
-       + 0.3*dock_norm，按 composite 取前 100（保留原始 docking_score 与 sim）；
-  三库各取前 100 = 300 分子，做 Murcko 骨架聚类，按数量 + 最佳综合分排序。
+Unified workflow (fully isomorphic to Round 2):
+  For each of the three fragment libraries (FC / LC / BB):
+    1) QED/Lipinski filter -> 3D -> fragment dummy -> core (glutarimide anchored)
+       -> connect (dummy fusion, grow out the product);
+    2) similarity pre-filter: take the top 1000 by max Tanimoto against lig/active.sdf
+       (ranked per library) into docking;
+    3) bond-length/angle-constrained docking: glutarimide alignment + fixed-pharmacophore
+       MMFF constrained optimization (bond/angle constraints, fragment spatial displacement
+       fitting the pocket) + collision penalty;
+    4) composite scoring: within each library, sim / dock are min-max normalized,
+       composite = 0.7*sim_norm + 0.3*dock_norm, top 100 by composite (original
+       docking_score and sim retained);
+  Top 100 from each of the three libraries = 300 molecules, Murcko scaffold clustering,
+  ranked by count + best composite score.
 
-输出：
-  results/<lib>/loop1/top100.sdf                每库前 100（综合分）
-  results/round1/top300.sdf                    整合 300
-  results/round1/top10_scaffolds.csv           前 10 命中骨架
+Output:
+  results/<lib>/loop1/top100.sdf                top 100 per library (composite score)
+  results/round1/top300.sdf                    combined 300
+  results/round1/top10_scaffolds.csv           top 10 hit scaffolds
 """
 import os
 import sys
@@ -56,11 +59,11 @@ RAW = {
 GLUT = Chem.MolFromSmarts("O=C1CCCC(=O)N1")
 ARYL = Chem.MolFromSmarts("c1ccccc1")
 
-# 统一参数
-SIM_TOP = 3000        # 每库相似性前 3000 进入对接
-TOP_PER_LIB = 100     # 每库按综合分取前 100
-W_SIM = 0.5           # 相似性权重
-W_DOCK = 0.5          # 对接分权重
+# Unified parameters
+SIM_TOP = 3000        # top 3000 per library by similarity enter docking
+TOP_PER_LIB = 100     # top 100 per library by composite score
+W_SIM = 0.5           # similarity weight
+W_DOCK = 0.5          # docking score weight
 
 
 def classify(smi):
@@ -70,14 +73,14 @@ def classify(smi):
     g = m.HasSubstructMatch(GLUT)
     a = m.HasSubstructMatch(ARYL)
     if g and a:
-        return "glutarimide-aryl (谷氨酰亚胺-苯基/MRT-6160向)"
+        return "glutarimide-aryl (glutarimide-phenyl/MRT-6160-like)"
     if g:
-        return "glutarimide-其他"
+        return "glutarimide-other"
     return "other"
 
 
 def run_lib_pipeline(lib, jobs, rerun, fpgen, active_fps, sim_top=SIM_TOP):
-    """单库统一流程：filter->3d->dummy->core->connect->相似性前1000->键长键角约束对接->综合评分。"""
+    """Single-library unified workflow: filter->3d->dummy->core->connect->similarity top 1000->bond/angle-constrained docking->composite scoring."""
     out_dir = os.path.join("results", lib, "loop1")
     os.makedirs(out_dir, exist_ok=True)
     raw = os.path.join(DATABASE, RAW[lib])
@@ -91,42 +94,42 @@ def run_lib_pipeline(lib, jobs, rerun, fpgen, active_fps, sim_top=SIM_TOP):
     docked = os.path.join(out_dir, "docked.sdf")
 
     if not rerun and os.path.exists(docked):
-        logger.info("[%s] docked.sdf 已存在，跳过生成", lib)
+        logger.info("[%s] docked.sdf already exists, skipping generation", lib)
         return docked
 
-    # 1) QED/Lipinski 过滤
+    # 1) QED/Lipinski filter
     t0 = time.time()
     lig_prep.filter_library(raw, filtered, top=100000,
                             min_mw=100.0, max_mw=200.0, max_rot=3,
                             max_hdon=3, max_hacc=3, max_clogp_abs=3.0, max_rings=3)
-    # 2) 3D 构象
+    # 2) 3D conformers
     lig_prep.generate_3d_parallel(filtered, sdf_3d, jobs=jobs, seed=42, max_iters=500)
-    # 3) 片段 dummy
+    # 3) fragment dummy
     lig_prep.add_frag_dummy_parallel(sdf_3d, dummy, jobs=jobs)
-    # 4) core（glutarimide 锚定 + 网格采样选生长锚点）
+    # 4) core (glutarimide anchoring + grid sampling to pick growth anchor)
     dhp.process(pdb_file=PDB, output_sdf=core_sdf)
-    # 5) 连接（dummy 融合）
+    # 5) connect (dummy fusion)
     connect_run(core_sdf, dummy, connected, seed=42, max_iters=500, workers=jobs)
     n_connected = sum(1 for _ in Chem.SDMolSupplier(connected, removeHs=False) if _ is not None)
-    logger.info("[%s] 连接产物 %d 个（过滤/3D/dummy/connect 耗时 %.1fs）",
+    logger.info("[%s] %d connected products (filter/3D/dummy/connect took %.1fs)",
                 lib, n_connected, time.time() - t0)
 
-    # 6) 相似性预过滤：每库取与 active 最大 Tanimoto 前 1000
+    # 6) similarity pre-filter: take top 1000 per library by max Tanimoto against active
     kept = ranking.filter_by_similarity(connected, sim_sdf, sim_top, fpgen, active_fps)
-    logger.info("[%s] 相似性预过滤：connected=%d -> 进入对接=%d（active 前 %d）",
+    logger.info("[%s] similarity pre-filter: connected=%d -> into docking=%d (top %d against active)",
                 lib, n_connected, kept, sim_top)
 
-    # 7) 键长键角约束对接（固定谷氨酰亚胺 + MMFF 约束优化 + 碰撞惩罚）
+    # 7) bond/angle-constrained docking (fixed glutarimide + MMFF constrained optimization + collision penalty)
     t0 = time.time()
     dock_run(PDB, sim_sdf, docked, jobs=jobs, extra_confs=16, extra_conf_top=2000,
              seed=42, relax=True, relax_iters=150, max_iters=500,
              biaryl_steps=24, aliphatic_steps=12)
-    logger.info("[%s] 对接耗时 %.1fs", lib, time.time() - t0)
+    logger.info("[%s] docking took %.1fs", lib, time.time() - t0)
     return docked
 
 
 def select_top(docked_sdf, lib, top_n, fpgen, active_fps, w_sim=W_SIM, w_dock=W_DOCK):
-    """综合评分（0.7 sim + 0.3 dock）取前 top_n，保留原始 docking_score 与 sim。"""
+    """Composite scoring (0.7 sim + 0.3 dock) selects top top_n, retaining the original docking_score and sim."""
     ranked = ranking.composite_rank(docked_sdf, fpgen, active_fps,
                                     w_sim=w_sim, w_dock=w_dock,
                                     require_aryl=True)
@@ -134,11 +137,11 @@ def select_top(docked_sdf, lib, top_n, fpgen, active_fps, w_sim=W_SIM, w_dock=W_
     mols = []
     for m, sim, dock, comp in chosen:
         m.SetProp("source_lib", lib)
-        m.SetProp("docking_score", "%.4f" % dock)   # 原始对接分
+        m.SetProp("docking_score", "%.4f" % dock)   # original docking score
         m.SetProp("mean_sim_active", "%.6f" % sim)
         m.SetProp("composite_score", "%.6f" % comp)
         mols.append(m)
-    logger.info("[%s] 综合评分：候选=%d 取 composite 前%d（w_sim=%.1f w_dock=%.1f）",
+    logger.info("[%s] composite scoring: candidates=%d, take top %d by composite (w_sim=%.1f w_dock=%.1f)",
                 lib, len(ranked), top_n, w_sim, w_dock)
     return mols
 
@@ -173,29 +176,29 @@ def murcko_count(mols):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Round 1: 统一管线（相似性预过滤+键长键角约束对接+0.7/0.3综合评分）")
-    ap.add_argument("--top-n", type=int, default=TOP_PER_LIB, help="每库按综合分取前 N")
-    ap.add_argument("--combine-n", type=int, default=300, help="整合分子数（默认 3*top_n）")
-    ap.add_argument("--top-k", type=int, default=10, help="Murcko 前 K 命中骨架")
+    ap = argparse.ArgumentParser(description="Round 1: unified pipeline (similarity pre-filter + bond/angle-constrained docking + 0.7/0.3 composite scoring)")
+    ap.add_argument("--top-n", type=int, default=TOP_PER_LIB, help="top N per library by composite score")
+    ap.add_argument("--combine-n", type=int, default=300, help="number of combined molecules (default 3*top_n)")
+    ap.add_argument("--top-k", type=int, default=10, help="top K hit Murcko scaffolds")
     ap.add_argument("--jobs", type=int, default=8)
-    ap.add_argument("--rerun", action="store_true", help="强制重跑各库（即使 docked.sdf 存在）")
-    ap.add_argument("--libs", nargs="*", default=None, help="只跑指定库子集")
-    ap.add_argument("--sim-top", type=int, default=SIM_TOP, help="每库相似性前 N 进入对接")
-    ap.add_argument("--w-sim", type=float, default=W_SIM, help="综合评分相似性权重")
-    ap.add_argument("--w-dock", type=float, default=W_DOCK, help="综合评分对接分权重")
-    ap.add_argument("--active-sdf", default=ACTIVE_SDF, help="活性模板 SDF")
-    ap.add_argument("--keep-heteroaryl", action="store_true", help="不限定芳环化学型")
+    ap.add_argument("--rerun", action="store_true", help="force re-running each library (even if docked.sdf exists)")
+    ap.add_argument("--libs", nargs="*", default=None, help="run only the specified library subset")
+    ap.add_argument("--sim-top", type=int, default=SIM_TOP, help="top N per library by similarity enter docking")
+    ap.add_argument("--w-sim", type=float, default=W_SIM, help="similarity weight in composite scoring")
+    ap.add_argument("--w-dock", type=float, default=W_DOCK, help="docking score weight in composite scoring")
+    ap.add_argument("--active-sdf", default=ACTIVE_SDF, help="active template SDF")
+    ap.add_argument("--keep-heteroaryl", action="store_true", help="do not restrict aromatic ring chemotype")
     args = ap.parse_args()
 
     require_aryl = not args.keep_heteroaryl
 
     fpgen, active_fps, active_smis = ranking.load_active_fps(args.active_sdf)
-    logger.info("活性模板 %s：%d 个分子", args.active_sdf, len(active_fps))
+    logger.info("active template %s: %d molecules", args.active_sdf, len(active_fps))
 
     libs = args.libs or LIBS
     t0 = time.time()
 
-    # 1) 各库统一流程 + 综合评分取 top100
+    # 1) unified pipeline per library + composite scoring to take top100
     top100 = {}
     for lib in libs:
         docked = run_lib_pipeline(lib, args.jobs, args.rerun, fpgen, active_fps, sim_top=args.sim_top)
@@ -203,14 +206,14 @@ def main():
                                  w_sim=args.w_sim, w_dock=args.w_dock)
         out = os.path.join("results", lib, "loop1", "top100.sdf")
         write_sdf(top100[lib], out)
-        logger.info("写出 %s (%d)", out, len(top100[lib]))
+        logger.info("wrote %s (%d)", out, len(top100[lib]))
 
-    # 2) 整合 300 + Murcko 聚类
+    # 2) combine 300 + Murcko clustering
     combined = []
     for lib in libs:
         combined.extend(top100[lib])
     cnt = murcko_count(combined)
-    # 按富集 count 降序，并列取 best_score 更优
+    # sort by enrichment count descending, ties broken by better best_score
     ranked = sorted(cnt.items(), key=lambda kv: (-kv[1]["count"], kv[1]["best_score"]))
     top10 = ranked[:args.top_k]
 
@@ -236,14 +239,14 @@ def main():
             f.write(d.GetDrawingText())
 
     total300 = len(combined)
-    aryl_count = sum(st["count"] for s, st in cnt.items() if "谷氨酰亚胺-苯基" in st["class"])
-    logger.info("=== Round 1 命中前 %d 骨架 ===", args.top_k)
+    aryl_count = sum(st["count"] for s, st in cnt.items() if "glutarimide-phenyl" in st["class"])
+    logger.info("=== Round 1 top %d hit scaffolds ===", args.top_k)
     for r, (smi, st) in enumerate(top10, 1):
         logger.info("  #%2d count=%3d best=%.2f mean_sim=%.2f [%s] %s",
                     r, st["count"], st["best_score"], st["mean_sim"], st["class"][:24], smi[:64])
-    logger.info("谷氨酰亚胺–苯基 在整合集占比: %d/%d = %.1f%%",
+    logger.info("glutarimide-phenyl share in the combined set: %d/%d = %.1f%%",
                 aryl_count, total300, 100.0 * aryl_count / total300 if total300 else 0)
-    logger.info("Round 1 总耗时 %.1fs", time.time() - t0)
+    logger.info("Round 1 total time %.1fs", time.time() - t0)
     print("ROUND1 DONE ->", csv_path)
 
 

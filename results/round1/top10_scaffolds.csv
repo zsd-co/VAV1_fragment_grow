@@ -1,0 +1,11 @@
+﻿rank,scaffold,count,count_score,mean_docking_score,dock_norm,mean_sim,total_score
+1,O=C1CCC(c2ccccc2)C(=O)N1,1204,0.5,-6.806,0.2876,0.386,1.2683
+2,O=C1CCC(c2cccc3[nH]cnc23)C(=O)N1,69,0.1725,-9.985,0.4223,0.376,1.2051
+3,O=C1CCC(c2ccc3[nH]ccc3c2)C(=O)N1,18,0.045,-10.774,0.4558,0.39,1.1517
+4,O=C1CCC(c2cccc3nc[nH]c23)C(=O)N1,102,0.255,-8.091,0.3421,0.373,1.1254
+5,O=C1CCC(c2n[nH]cc2-c2ccccc2)C(=O)N1,13,0.0325,-10.489,0.4437,0.377,1.1083
+6,O=C1CCC(c2cccc3[nH]ccc23)C(=O)N1,74,0.185,-8.558,0.3619,0.369,1.0932
+7,O=C1CCC(c2ccncc2)C(=O)N1,51,0.1275,-8.754,0.3702,0.387,1.0614
+8,O=C1CCC(c2cccc(-c3ccccc3)c2)C(=O)N1,10,0.025,-9.916,0.4194,0.392,1.0598
+9,O=C1CCC(c2cccn3ccnc23)C(=O)N1,18,0.045,-9.523,0.4028,0.375,1.038
+10,O=C1CCC(c2cccnc2)C(=O)N1,78,0.195,-7.63,0.3225,0.371,1.0257

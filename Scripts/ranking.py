@@ -1,21 +1,25 @@
 # -*- coding: utf-8 -*-
-"""Round 1 / Round 2 共用的相似性预过滤 + 0.7/0.3 综合评分模块。
+"""Similarity prefilter + 0.7/0.3 composite scoring module shared by Round 1 / Round 2.
 
-统一口径（与论文/用户规格一致）：
+Unified convention (consistent with the paper / user spec):
 
-1) 相似性预过滤（对接前，模板 = lig/active.sdf）：
-   对每个库的连接产物，用 Morgan(radius=2, fpSize=2048) 指纹，取与 active.sdf
-   中多个活性分子的【平均 Tanimoto 相似度】，按相似度降序取前 top_n（默认 3000）
-   个分子进入对接（每库单独排名）。相似度与对接打分相互独立。
+1) Similarity prefilter (before docking, template = lig/active.sdf):
+   For each library's connected products, use Morgan (radius=2, fpSize=2048)
+   fingerprints and take the mean Tanimoto similarity against the multiple active
+   molecules in active.sdf, then keep the top top_n (default 3000) molecules ranked
+   by descending similarity for docking (each library ranked separately). Similarity
+   and docking score are independent of each other.
 
-2) 综合评分（对接后）：
-   每库内部，把相似度与对接分各自做 min-max 归一化到 [0,1]（越高越好），
-   再按权重加权：
+2) Composite scoring (after docking):
+   Within each library, apply min-max normalization to similarity and docking score
+   independently into [0,1] (higher is better), then combine with weights:
        composite = w_sim * sim_norm + w_dock * dock_norm
-   默认 w_sim=0.7、w_dock=0.3。
-   - sim_norm：相似度越高越好，直接 min-max。
-   - dock_norm：对接分越低（越负）越好，故先取负号再归一化，使越负 -> norm 越高。
-   原始 docking_score 与 mean_sim_active 均保留在分子属性中，不做覆盖。
+   Default w_sim=0.7, w_dock=0.3.
+   - sim_norm: higher similarity is better, direct min-max.
+   - dock_norm: lower (more negative) docking score is better, so negate first and
+     then normalize, so that more negative -> higher norm.
+   The original docking_score and mean_sim_active are preserved in molecule
+   properties without being overwritten.
 """
 
 import os
@@ -33,7 +37,7 @@ GLUT = Chem.MolFromSmarts("O=C1CCCC(=O)N1")
 
 
 def _fused_ring_systems(mol):
-    """把分子所有环按共享原子合并成环系，返回原子索引 set 的列表。"""
+    """Merge all rings of a molecule into ring systems by shared atoms, returning a list of atom-index sets."""
     ri = mol.GetRingInfo()
     rings = [set(r) for r in ri.AtomRings()]
     systems = []
@@ -50,14 +54,17 @@ def _fused_ring_systems(mol):
 
 
 def extract_template_scaffolds(active_sdf):
-    """从 active.sdf 提取「差异母核」SMARTS（排除谷氨酰亚胺直接相连的核心苯基）。
+    """Extract "differential core" SMARTS from active.sdf (excluding the core phenyl directly attached to glutarimide).
 
-    对每个模板分子：识别所有环系，剔除 (a) 谷氨酰亚胺药效团环、(b) 药效团环上
-    碳原子直接相连的芳香环（即核心苯基，round2 产物全体共有）；其余**芳香环系**
-    即模板的「差异母核」，转成 SMARTS 返回（去重）。
+    For each template molecule: identify all ring systems, discard (a) the glutarimide
+    pharmacophore ring and (b) aromatic rings directly attached to carbon atoms on the
+    pharmacophore ring (i.e. the core phenyl shared by all round2 products); the remaining
+    **aromatic ring systems** are the template's "differential core", returned as SMARTS
+    (deduplicated).
 
-    目的：round2 相似性计算/排序时剔除这些母核，从而找到与模板整体相似、
-    但母核不同的差异化分子。返回 (smarts_list, desc_list)。
+    Purpose: exclude these cores during round2 similarity computation/ranking to find
+    molecules that are similar to the template overall but differ in the core. Returns
+    (smarts_list, desc_list).
     """
     smarts = []
     descs = []
@@ -66,7 +73,7 @@ def extract_template_scaffolds(active_sdf):
             continue
         glut_match = m.GetSubstructMatch(GLUT)
         glut_set = set(glut_match) if glut_match else set()
-        # 药效团环上碳原子直接连的芳香原子 → 核心苯基
+        # aromatic atoms directly attached to carbon on the pharmacophore ring -> core phenyl
         core_atoms = set()
         for gi in glut_set:
             a = m.GetAtomWithIdx(gi)
@@ -77,14 +84,16 @@ def extract_template_scaffolds(active_sdf):
                     core_atoms.add(n.GetIdx())
         systems = _fused_ring_systems(m)
         for s in systems:
-            # 跳过谷氨酰亚胺环与核心苯基
+            # skip the glutarimide ring and the core phenyl
             if s & glut_set or s & core_atoms:
                 continue
             if not all(m.GetAtomWithIdx(x).GetIsAromatic() for x in s):
                 continue
-            # 跳过纯碳芳香环（如联苯的第二个苯环）：纯碳苯环与核心苯基同为
-            # 苯环 SMARTS，加入排除会误伤所有 glut-aryl 产物；差异母核应聚焦
-            # 含杂原子的特征环系（吲哚/吡啶/吡唑等）。
+            # skip all-carbon aromatic rings (e.g. the second benzene ring of biphenyl):
+            # an all-carbon benzene ring shares the same benzene-ring SMARTS as the core
+            # phenyl, so excluding it would wrongly drop all glut-aryl products; the
+            # differential core should focus on heteroatom-containing characteristic
+            # ring systems (indole/pyridine/pyrazole, etc.).
             if all(m.GetAtomWithIdx(x).GetAtomicNum() == 6 for x in s):
                 continue
             atoms = sorted(s)
@@ -96,7 +105,7 @@ def extract_template_scaffolds(active_sdf):
 
 
 def matches_any_scaffold(mol, scaffold_smarts):
-    """判断分子是否含任一差异母核（SMARTS 匹配）。"""
+    """Return whether a molecule contains any differential core (SMARTS match)."""
     if not scaffold_smarts:
         return False
     for s in scaffold_smarts:
@@ -107,7 +116,7 @@ def matches_any_scaffold(mol, scaffold_smarts):
 
 
 def murcko_scaffold_key(mol):
-    """提取去手性的 Murcko 骨架 SMILES（对映异构体归并为同一母核，不展示手性）。"""
+    """Extract the stereochemistry-free Murcko scaffold SMILES (enantiomers merge into the same core, chirality not shown)."""
     scaf = MurckoScaffold.GetScaffoldForMol(Chem.RemoveHs(mol))
     Chem.RemoveStereochemistry(scaf)
     return Chem.MolToSmiles(scaf, isomericSmiles=False)
@@ -117,25 +126,27 @@ _MARKER_ID_CACHE = {}
 
 
 def reset_marker_cache():
-    """清空环系统 marker -> id 缓存（每次新的聚类运行前调用，保证跨分子 id 一致）。"""
+    """Clear the ring-system marker -> id cache (call before each new clustering run to keep ids consistent across molecules)."""
     _MARKER_ID_CACHE.clear()
 
 
 def _marker_id(marker):
-    """为 marker 字符串分配全局稳定的整数 id（同一进程内跨分子一致）。"""
+    """Assign a globally stable integer id to a marker string (consistent across molecules within the same process)."""
     if marker not in _MARKER_ID_CACHE:
         _MARKER_ID_CACHE[marker] = len(_MARKER_ID_CACHE) + 1
     return _MARKER_ID_CACHE[marker]
 
 
 def _ring_system_reduced_key(mol):
-    """把（去手性 Murcko）骨架折叠成「连接位点无关」的环系统图，返回 canonical SMILES。
+    """Fold a (stereochemistry-free Murcko) scaffold into a "linkage-position-independent" ring-system graph and return the canonical SMILES.
 
-    每个环系统（共享原子的环合并，含稠合/螺环）折叠为一个带同位素标记的节点，
-    marker 编码环系统的大小/芳香性/元素组成；非环 linker 原子保留为普通原子节点。
-    环系统间 / 环系统-linker 间连接保留，但环内连接位点（邻/间/对位）信息被抹掉。
-    isotope 用全局累积 id（见 _marker_id），保证相同 marker 跨分子得到相同编号，
-    从而不同环系统即使拓扑相同也能被区分。
+    Each ring system (rings merged by shared atoms, including fused/spiro rings) is folded
+    into a single isotope-tagged node; the marker encodes the ring system's size /
+    aromaticity / element composition; non-ring linker atoms remain ordinary atom nodes.
+    Connections between ring systems / ring-system-linker are kept, but the in-ring linkage
+    position (meta/ortho/para) information is erased. Isotopes use a global cumulative id
+    (see _marker_id) so the same marker gets the same number across molecules, allowing
+    different ring systems to be distinguished even when topologically identical.
     """
     ri = mol.GetRingInfo()
     rings = ri.AtomRings()
@@ -203,11 +214,13 @@ def _ring_system_reduced_key(mol):
 
 
 def ring_system_scaffold_key(mol):
-    """提取「连接位点无关」的骨架 key（去手性 Murcko + 环系统折叠）。
+    """Extract a "linkage-position-independent" scaffold key (stereochemistry-free Murcko + ring-system folding).
 
-    与 murcko_scaffold_key 的区别：环系统被折叠为抽象节点，环与环之间只保留
-    「是否相连」，抹掉邻/间/对位等连接位点信息——片段相同、仅连接位点不同的
-    结构归为同一骨架。杂原子/芳香性差异仍保留（苯 vs 吡啶 vs 咪唑等可区分）。
+    Difference from murcko_scaffold_key: ring systems are folded into abstract nodes, only
+    "whether rings are connected" is kept, and linkage-position information such as
+    meta/ortho/para is erased -- structures with the same fragments but different linkage
+    positions collapse into the same scaffold. Heteroatom / aromaticity differences are
+    still kept (benzene vs pyridine vs imidazole, etc. remain distinguishable).
     """
     scaf = MurckoScaffold.GetScaffoldForMol(Chem.RemoveHs(mol))
     Chem.RemoveStereochemistry(scaf)
@@ -215,7 +228,7 @@ def ring_system_scaffold_key(mol):
 
 
 def load_active_fps(active_sdf, fpgen=None):
-    """读取 active.sdf 的活性分子指纹。返回 (fpgen, [fingerprints], [smiles])。"""
+    """Read the active-molecule fingerprints from active.sdf. Returns (fpgen, [fingerprints], [smiles])."""
     if fpgen is None:
         fpgen = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
     sup = Chem.SDMolSupplier(active_sdf, removeHs=False)
@@ -229,7 +242,7 @@ def load_active_fps(active_sdf, fpgen=None):
 
 
 def mean_sim_to_active(mol, fpgen, active_fps):
-    """分子与 active.sdf 多个活性分子的平均 Tanimoto 相似度。"""
+    """Mean Tanimoto similarity between a molecule and the multiple active molecules in active.sdf."""
     if not active_fps:
         return 0.0
     q = fpgen.GetFingerprint(mol)
@@ -239,12 +252,14 @@ def mean_sim_to_active(mol, fpgen, active_fps):
 
 def filter_by_similarity(connected_sdf, out_sdf, top_n, fpgen, active_fps,
                          exclude_scaffolds=None):
-    """对接前：按与 active 的最大相似度取前 top_n 个产物（最小堆保留 sim 最大者）。
+    """Before docking: keep the top top_n products by maximum similarity to active (a min-heap retains those with the largest sim).
 
-    用最小堆存 (sim, idx, m, sim)，堆顶恒为「当前 top_n 里 sim 最小」者；
-    新分子 sim 更大时替换堆顶，最终保留 sim 最大的 top_n 个。
-    若提供 exclude_scaffolds（SMARTS 列表），先剔除含任一差异母核的分子。
-    返回保留分子数。每个分子写入 mean_sim_active 属性（供后续综合评分复用）。
+    A min-heap stores (sim, idx, m, sim); the heap top is always the entry with the
+    smallest sim among the current top_n; when a new molecule has a larger sim, the heap
+    top is replaced, finally keeping the top_n molecules with the largest sim.
+    If exclude_scaffolds (a SMARTS list) is provided, molecules containing any
+    differential core are removed first. Returns the number of kept molecules. Each
+    molecule is written with a mean_sim_active property (reused by later composite scoring).
     """
     heap = []
     sup = Chem.SDMolSupplier(connected_sdf, removeHs=False)
@@ -262,19 +277,19 @@ def filter_by_similarity(connected_sdf, out_sdf, top_n, fpgen, active_fps,
             heapq.heapreplace(heap, (sim, idx, m, sim))
     w = Chem.SDWriter(out_sdf)
     kept = 0
-    # 按 sim 降序写出
+    # write out in descending sim order
     for _, _, m, sim in sorted(heap, key=lambda x: -x[0]):
         m.SetProp("mean_sim_active", "%.6f" % sim)
         w.write(m)
         kept += 1
     w.close()
     if exclude_scaffolds:
-        logger.info("相似性预过滤：剔除含模板母核分子 %d 个", n_excluded)
+        logger.info("Similarity prefilter: %d molecules containing template cores excluded", n_excluded)
     return kept
 
 
 def _minmax(vals, higher_better=True):
-    """min-max 归一化到 [0,1]。higher_better=True 表示数值越大越好（越大->1）。"""
+    """Min-max normalize to [0,1]. higher_better=True means larger values are better (larger -> 1)."""
     if not vals:
         return [0.0] * len(vals)
     lo, hi = min(vals), max(vals)
@@ -287,18 +302,18 @@ def _minmax(vals, higher_better=True):
 
 def composite_rank(docked_sdf, fpgen, active_fps, w_sim=0.5, w_dock=0.5,
                    require_aryl=False, aryl_patt=None, exclude_scaffolds=None):
-    """对单个库的 docked.sdf 做综合评分，返回按 composite 降序的分子列表。
+    """Composite-score a single library's docked.sdf and return the molecule list sorted by descending composite.
 
-    每库内部：sim 与 dock 各自 min-max 归一化后加权：
+    Within each library: sim and dock are each min-max normalized and then weighted:
         composite = w_sim * sim_norm + w_dock * dock_norm
-    docking_score（越低越好）取负号归一化，使越负 -> norm 越高。
-    若提供 exclude_scaffolds（SMARTS 列表），剔除含任一差异母核的分子。
+    docking_score (lower is better) is negated before normalization, so more negative -> higher norm.
+    If exclude_scaffolds (a SMARTS list) is provided, molecules containing any differential core are removed.
 
-    保留属性：
-      mean_sim_active  —— 与 active 的平均相似度（若已有则复用，否则重算）
-      docking_score    —— 原始对接分（不覆盖）
-      composite_score  —— 综合分（0~1，越高越好）
-    返回 [(mol, sim, dock, composite), ...] 按 composite 降序。
+    Preserved properties:
+      mean_sim_active  -- mean similarity to active (reused if already present, otherwise recomputed)
+      docking_score    -- the original docking score (not overwritten)
+      composite_score  -- the composite score (0~1, higher is better)
+    Returns [(mol, sim, dock, composite), ...] sorted by descending composite.
     """
     if aryl_patt is None:
         aryl_patt = Chem.MolFromSmarts("c1ccccc1")
@@ -331,7 +346,7 @@ def composite_rank(docked_sdf, fpgen, active_fps, w_sim=0.5, w_dock=0.5,
     sims = [s for _, s, _ in mols]
     docks = [d for _, _, d in mols]
     sim_norm = _minmax(sims, higher_better=True)
-    dock_norm = _minmax(docks, higher_better=False)  # 越低越好 -> 归一化后越高越好
+    dock_norm = _minmax(docks, higher_better=False)  # lower is better -> higher after normalization
 
     out = []
     for (m, sim, dock), sn, dn in zip(mols, sim_norm, dock_norm):
@@ -347,22 +362,22 @@ def composite_rank(docked_sdf, fpgen, active_fps, w_sim=0.5, w_dock=0.5,
 def weighted_scaffold_rank(mols, fpgen=None, active_fps=None,
                            min_count=10, count_denom=400.0, count_cap=0.5,
                            w_dock=2.0, w_sim=0.5, negative_only=True):
-    """对所有（负分）分子做去手性 Murcko 聚类，按加权总分排名骨架。
+    """Cluster all (negatively-scored) molecules by stereochemistry-free Murcko scaffold and rank scaffolds by weighted total score.
 
-    总分 = count分 + w_dock * 全集归一化(平均对接分) + w_sim * 平均相似度(实际值)
-      - count分 = min(count / count_denom, count_cap)
-      - count >= min_count 才参与排名（count < min_count 的骨架剔除）
-      - 对接分归一化基于「所有参与聚类的骨架」（含将被剔除的 count<min_count 骨架）
-      - 相似度不归一化，直接用实际 mean_sim（0~1 Tanimoto），缺失时用 Morgan 重算
-      - 骨架 = 去手性 Murcko（按连接位点区分，间/邻/对位视为不同骨架）
+    total = count_score + w_dock * full-set normalization(mean docking score) + w_sim * mean similarity (actual value)
+      - count_score = min(count / count_denom, count_cap)
+      - only count >= min_count participates in ranking (scaffolds with count < min_count are dropped)
+      - docking-score normalization is based on "all scaffolds participating in clustering" (including count<min_count scaffolds that will be dropped)
+      - similarity is not normalized; the actual mean_sim (0~1 Tanimoto) is used directly, recomputed with Morgan when missing
+      - scaffold = stereochemistry-free Murcko (distinguished by linkage position; meta/ortho/para count as different scaffolds)
 
-    参数：
-      mols            —— 分子对象列表（需含 docking_score 属性）
-      fpgen/active_fps —— 相似度重算用（分子缺 mean_sim_active 属性时）
-      negative_only    —— 仅保留 docking_score < 0 的分子（默认 True）
+    Parameters:
+      mols            -- list of molecule objects (must carry a docking_score property)
+      fpgen/active_fps -- used to recompute similarity (when a molecule lacks mean_sim_active)
+      negative_only    -- keep only molecules with docking_score < 0 (default True)
 
-    返回 [(smi, st), ...] 按总分降序；st 含 count/mean_dock/best_dock/mean_sim/
-    dock_norm/count_score/total 字段。
+    Returns [(smi, st), ...] sorted by descending total; st contains count/mean_dock/best_dock/mean_sim/
+    dock_norm/count_score/total fields.
     """
     entries = []
     for m in mols:
@@ -386,7 +401,7 @@ def weighted_scaffold_rank(mols, fpgen=None, active_fps=None,
     if not entries:
         return []
 
-    # 去手性 Murcko 聚类（按连接位点区分）
+    # stereochemistry-free Murcko clustering (distinguished by linkage position)
     cnt = {}
     for m, dock, sim in entries:
         smi = murcko_scaffold_key(m)
@@ -399,14 +414,14 @@ def weighted_scaffold_rank(mols, fpgen=None, active_fps=None,
         st["best_dock"] = min(st["docks"])
         st["mean_sim"] = sum(st["sims"]) / len(st["sims"])
 
-    # 对接分归一化基于所有参与聚类的骨架（含将被剔除的 count<min_count 骨架）
+    # docking-score normalization is based on all scaffolds participating in clustering (including count<min_count scaffolds that will be dropped)
     all_items = list(cnt.items())
     all_mean_docks = [st["mean_dock"] for _, st in all_items]
-    dock_norm_all = _minmax(all_mean_docks, higher_better=False)  # 越负越好 -> 归一化越高
+    dock_norm_all = _minmax(all_mean_docks, higher_better=False)  # more negative is better -> higher after normalization
     for (smi, st), dn in zip(all_items, dock_norm_all):
         st["dock_norm"] = dn
 
-    # count分 + 总分
+    # count_score + total
     for smi, st in all_items:
         st["count_score"] = min(st["count"] / count_denom, count_cap)
         st["total"] = st["count_score"] + w_dock * st["dock_norm"] + w_sim * st["mean_sim"]

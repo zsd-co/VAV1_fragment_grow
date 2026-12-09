@@ -10,11 +10,11 @@ import os
 def get_single_dummy_info(mol):
     dummy_idxs = [a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() == 0]
     if len(dummy_idxs) != 1:
-        raise ValueError(f"分子中dummy atom数量不是1，而是{len(dummy_idxs)}")
+        raise ValueError(f"Number of dummy atoms in molecule is not 1, but {len(dummy_idxs)}")
     d_idx = dummy_idxs[0]
     nbrs = [n.GetIdx() for n in mol.GetAtomWithIdx(d_idx).GetNeighbors()]
     if len(nbrs) != 1:
-        raise ValueError("dummy atom必须且只能连接一个邻接原子")
+        raise ValueError("dummy atom must be connected to exactly one neighboring atom")
     n_idx = nbrs[0]
     btype = mol.GetBondBetweenAtoms(d_idx, n_idx).GetBondType()
     return d_idx, n_idx, btype
@@ -48,11 +48,16 @@ def connect_core_and_frag(core, frag):
 
 
 def _worker_process(core_block, frag_block, index, seed, max_iters, core_name):
+    """Run in a subprocess: rebuild molecules from MolBlocks, connect them, build
+    3D coordinates, optimize, and return the MolBlock and name.
+
+    Returns (True, out_molblock, mol_name) or (False, error_str, index).
+    """
     try:
         core = Chem.MolFromMolBlock(core_block, sanitize=False)
         frag = Chem.MolFromMolBlock(frag_block, sanitize=False)
         if core is None or frag is None:
-            raise ValueError("无法从传入的 MolBlock 构造分子")
+            raise ValueError("Cannot construct a molecule from the provided MolBlock")
         merged = connect_core_and_frag(core, frag)
         mol3d = Chem.AddHs(merged)
         params = AllChem.ETKDGv3()
@@ -62,7 +67,7 @@ def _worker_process(core_block, frag_block, index, seed, max_iters, core_name):
             params.useRandomCoords = True
             status = AllChem.EmbedMolecule(mol3d, params)
             if status != 0:
-                raise RuntimeError("3D构象生成失败")
+                raise RuntimeError("3D conformer generation failed")
         if AllChem.MMFFHasAllMoleculeParams(mol3d):
             AllChem.MMFFOptimizeMolecule(mol3d, maxIters=max_iters)
         else:
@@ -81,11 +86,11 @@ def run(core_path, frag_path, out_path, seed=2024, max_iters=500, workers=None):
     core_supplier = Chem.SDMolSupplier(core_path, removeHs=False)
     core_mol = next((m for m in core_supplier if m is not None), None)
     if core_mol is None:
-        raise ValueError("core.sdf中未读取到有效分子")
+        raise ValueError("No valid molecule read from core.sdf")
     frag_supplier = Chem.SDMolSupplier(frag_path, removeHs=False)
     frag_mols = [m for m in frag_supplier if m is not None]
     if not frag_mols:
-        raise ValueError("frag.sdf中未读取到有效分子")
+        raise ValueError("No valid molecule read from frag.sdf")
 
     writer = Chem.SDWriter(out_path)
     ok_count = 0
@@ -94,6 +99,7 @@ def run(core_path, frag_path, out_path, seed=2024, max_iters=500, workers=None):
     seen_smiles = set()
     core_name = core_mol.GetProp("_Name") if core_mol.HasProp("_Name") else "core"
 
+    # Decide the number of concurrent workers: function argument first, then environment variable, finally CPU count
     if workers is None:
         workers_env = os.environ.get('CONNECT_CORE_FRAG_WORKERS')
         if workers_env:
@@ -104,10 +110,12 @@ def run(core_path, frag_path, out_path, seed=2024, max_iters=500, workers=None):
         else:
             workers = max(1, multiprocessing.cpu_count())
 
+    # If the user specifies a single worker, use the original serial logic (avoiding process overhead and serialization issues)
     if workers == 1:
         for i, frag in enumerate(frag_mols, start=1):
             try:
                 merged = connect_core_and_frag(core_mol, frag)
+                # Deduplicate by SMILES: duplicate fragments in dummy.sdf would produce duplicate products
                 smi = Chem.MolToSmiles(Chem.RemoveHs(merged))
                 if smi in seen_smiles:
                     dup_count += 1
@@ -121,7 +129,7 @@ def run(core_path, frag_path, out_path, seed=2024, max_iters=500, workers=None):
                     params.useRandomCoords = True
                     status = AllChem.EmbedMolecule(mol3d, params)
                     if status != 0:
-                        raise RuntimeError("3D构象生成失败")
+                        raise RuntimeError("3D conformer generation failed")
                 if AllChem.MMFFHasAllMoleculeParams(mol3d):
                     AllChem.MMFFOptimizeMolecule(mol3d, maxIters=max_iters)
                 else:
@@ -133,15 +141,17 @@ def run(core_path, frag_path, out_path, seed=2024, max_iters=500, workers=None):
                 ok_count += 1
             except Exception as e:
                 skip_count += 1
-                print(f"[跳过] 第{i}个frag处理失败: {e}")
+                print(f"[Skipped] frag #{i} processing failed: {e}")
     else:
+        # Parallel path: serialize to MolBlock for cross-process transfer
+        # Do SMILES deduplication first to reduce wasted 3D conformer generation overhead
         unique_items = []
         for i, frag in enumerate(frag_mols, start=1):
             try:
                 smi = Chem.MolToSmiles(Chem.RemoveHs(connect_core_and_frag(core_mol, frag)))
             except Exception as e:
                 skip_count += 1
-                print(f"[跳过] 第{i}个frag连接失败: {e}")
+                print(f"[Skipped] frag #{i} connection failed: {e}")
                 continue
             if smi in seen_smiles:
                 dup_count += 1
@@ -160,7 +170,7 @@ def run(core_path, frag_path, out_path, seed=2024, max_iters=500, workers=None):
                 res = fut.result()
                 if not res:
                     skip_count += 1
-                    print("[跳过] 子进程返回空结果")
+                    print("[Skipped] subprocess returned an empty result")
                     continue
                 success = res[0]
                 if success:
@@ -168,22 +178,22 @@ def run(core_path, frag_path, out_path, seed=2024, max_iters=500, workers=None):
                     try:
                         mol = Chem.MolFromMolBlock(out_block)
                         if mol is None:
-                            raise ValueError("无法从子进程返回的 MolBlock 重建分子")
+                            raise ValueError("Cannot rebuild a molecule from the MolBlock returned by the subprocess")
                         mol.SetProp("_Name", mol_name)
                         writer.write(mol)
                         ok_count += 1
                     except Exception as e:
                         skip_count += 1
-                        print(f"[跳过] 写入分子失败: {e}")
+                        print(f"[Skipped] failed to write molecule: {e}")
                 else:
                     err_msg = res[1]
                     idx = res[2] if len(res) > 2 else '?'
                     skip_count += 1
-                    print(f"[跳过] 第{idx}个frag处理失败: {err_msg}")
+                    print(f"[Skipped] frag #{idx} processing failed: {err_msg}")
 
     writer.close()
-    print(f"完成：成功写出 {ok_count} 个分子，跳过 {skip_count} 个分子，去重 {dup_count} 个重复产物。")
-    print(f"输出文件: {out_path}")
+    print(f"Done: wrote {ok_count} molecule(s), skipped {skip_count} molecule(s), deduplicated {dup_count} duplicate product(s).")
+    print(f"Output file: {out_path}")
 
 
 if __name__ == '__main__':
@@ -191,9 +201,9 @@ if __name__ == '__main__':
     p.add_argument('--core', required=True)
     p.add_argument('--frag', required=True)
     p.add_argument('--out', required=True)
-    p.add_argument('--seed', type=int, default=42, help='随机种子（与 lig_prep/pipeline 统一为 42）')
+    p.add_argument('--seed', type=int, default=42, help='Random seed (unified to 42 with lig_prep/pipeline)')
     p.add_argument('--max_iters', type=int, default=500)
     p.add_argument('--workers', type=int, default=None,
-                   help='并行子进程数量；设置为1可强制串行执行；默认使用 CPU 核心数')
+                   help='Number of parallel subprocesses; set to 1 to force serial execution; defaults to the CPU core count')
     args = p.parse_args()
     run(args.core, args.frag, args.out, args.seed, args.max_iters, args.workers)
