@@ -1,0 +1,12 @@
+name: fragment_grow
+channels:
+  - conda-forge
+  - defaults
+dependencies:
+  - python>=3.8
+  - rdkit>=2024.3.5
+  - numpy>=1.24
+  - scipy>=1.10
+  - pandas>=2.0
+  - matplotlib>=3.7
+  - pip
