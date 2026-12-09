@@ -65,8 +65,26 @@ anchored to the co-crystallized ligand pose throughout.
 - **Tiered clash penalty.** `W_CLASH = 5` for `d_min < 1.0 Å`,
   `2.5` for `1.0–2.0 Å`, and `0.5` for `2.0–2.7 Å`.
 
-### Weighted scaffold ranking
+### Scoring and ranking
 
+The pipeline applies **two scoring levels**, both implemented in
+`Scripts/ranking.py`.
+
+**Level 1 — per-library composite scoring (`composite_rank`).** Within each
+fragment library, docked compounds are ranked by a weighted combination of
+similarity and docking score, each min–max normalized to [0, 1]:
+
+```
+composite = w_sim · sim_norm + w_dock · dock_norm
+```
+
+- `sim_norm` — mean Tanimoto similarity to the active templates, min–max
+  normalized (higher is better).
+- `dock_norm` — docking score negated then min–max normalized, so that more
+  negative (better) scores normalize higher.
+- Default `w_sim = w_dock = 0.5` (configurable via `--w-sim` / `--w-dock`).
+
+**Level 2 — cross-library weighted scaffold ranking (`weighted_scaffold_rank`).**
 Docked compounds with a negative score are clustered into stereochemistry-free
 Murcko scaffolds (linkage position is retained, i.e. meta/ortho/para are treated
 as distinct scaffolds), and each scaffold is ranked by a weighted total score:
@@ -81,6 +99,13 @@ total = count_score + 2.0 · dock_norm + 0.5 · mean_sim
 - `mean_sim` — mean Tanimoto similarity to the active template set (raw value,
   not normalized).
 - Only scaffolds with `count ≥ 10` are ranked.
+
+**How to run each level:**
+
+| Scoring level | Trigger |
+|---------------|---------|
+| `composite_rank` (per-library) | `python Scripts/run_round1.py` / `run_round2.py` (full), or `resume_round1.py` / `resume_round2.py` (resume, skips connect/dock) |
+| `weighted_scaffold_rank` (scaffold) | `python Scripts/rerank_scaffolds_weighted.py` (standalone re-rank without re-docking), or embedded in `resume_round1.py` / `resume_round2.py` |
 
 ## Pipeline stages
 
