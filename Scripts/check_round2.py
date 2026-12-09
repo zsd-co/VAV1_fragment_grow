@@ -1,10 +1,3 @@
-"""Round 2 结果验收（间位生长）。
-
-判定（不改动项目思路，仅客观核验）：
-- 产物是否为 glutarimide–苯基–R 且 R 位于**间位**（meta，相对 glutarimide 连接点）：
-  扫描 docked2_combined.sdf，对每个含谷氨酰亚胺+苯基的分子，找出苯环上"第二取代基 R"
-  相对 glutarimide 连接点的环上距离（1=邻位/ortho，2=间位，3=对位/para）。
-"""
 import os
 import sys
 import logging
@@ -23,7 +16,6 @@ COMBINED = os.path.join("results", "round2", "docked2_combined.sdf")
 
 
 def _ring_topo_dist(aryl_c, aryl_ring):
-    """环上拓扑距离 (1 邻/2 间/3 对)，用图距离而非 3D 欧氏距离。"""
     n = len(aryl_ring)
     pos = {a: k for k, a in enumerate(aryl_ring)}
     base = pos[aryl_c]
@@ -31,13 +23,8 @@ def _ring_topo_dist(aryl_c, aryl_ring):
 
 
 def substituent_position(mol):
-    """返回苯基上第二取代基 R 相对 glutarimide 连接点的环距 (1 邻/2 间/3 对/-1 无/None)。
-
-    仅对含 glutarimide + 单个苯基（带一个额外取代基 R）的分子有意义。
-    """
     if mol is None or not mol.HasSubstructMatch(GLUT):
         return None
-    # 找 glutarimide 环上连接芳环碳的 C3
     glut_set = set(mol.GetSubstructMatch(GLUT))
     ring_atom = None
     for gi in glut_set:
@@ -53,7 +40,6 @@ def substituent_position(mol):
             break
     if ring_atom is None:
         return None
-    # 苯环
     ri = mol.GetRingInfo()
     aryl_ring = None
     for ring in ri.AtomRings():
@@ -62,18 +48,17 @@ def substituent_position(mol):
             break
     if aryl_ring is None:
         return None
-    # 第二取代基 R：苯环上除 aryl_c 外，有环外取代的碳（用环上拓扑距离判定位置）
     rp = _ring_topo_dist(aryl_c, aryl_ring)
     for i in aryl_ring:
         if i == aryl_c:
             continue
         atom = mol.GetAtomWithIdx(i)
         nring = sum(1 for n in atom.GetNeighbors() if n.GetIdx() in aryl_ring)
-        if atom.GetDegree() > nring:  # 有环外取代 = R
+        if atom.GetDegree() > nring:
             d = rp[i]
             if d in (1, 2, 3):
                 return d
-    return -1  # 无第二取代（即 glut-phenyl 本身）
+    return -1 
 
 
 def main():
@@ -104,7 +89,7 @@ def main():
     if dom is None:
         print("生长方向分布见上表（无可判定产物）。")
     else:
-        expect = 2  # 本次要求生长方向为间位 (meta)
+        expect = 2
         match = "与要求(间位)一致" if dom == expect else "与要求(间位)不符，需检查 growth_site"
         print("生长方向：%s 占主导 (%d 个) —— %s。" % (names[dom], cand[dom], match))
 

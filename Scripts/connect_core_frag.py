@@ -48,10 +48,6 @@ def connect_core_and_frag(core, frag):
 
 
 def _worker_process(core_block, frag_block, index, seed, max_iters, core_name):
-    """在子进程中执行：从 MolBlock 重建分子、连接、构建 3D、优化并返回 MolBlock 与名称。
-
-    返回 (True, out_molblock, mol_name) 或 (False, error_str, index)
-    """
     try:
         core = Chem.MolFromMolBlock(core_block, sanitize=False)
         frag = Chem.MolFromMolBlock(frag_block, sanitize=False)
@@ -98,7 +94,6 @@ def run(core_path, frag_path, out_path, seed=2024, max_iters=500, workers=None):
     seen_smiles = set()
     core_name = core_mol.GetProp("_Name") if core_mol.HasProp("_Name") else "core"
 
-    # 决定并发 worker 数量：函数参数优先，其次环境变量，最后 CPU 数
     if workers is None:
         workers_env = os.environ.get('CONNECT_CORE_FRAG_WORKERS')
         if workers_env:
@@ -109,12 +104,10 @@ def run(core_path, frag_path, out_path, seed=2024, max_iters=500, workers=None):
         else:
             workers = max(1, multiprocessing.cpu_count())
 
-    # 如果用户指定单 worker，使用原来的串行逻辑（避免进程开销与串行问题）
     if workers == 1:
         for i, frag in enumerate(frag_mols, start=1):
             try:
                 merged = connect_core_and_frag(core_mol, frag)
-                # 按 SMILES 去重：dummy.sdf 中的重复片段会生成重复产物
                 smi = Chem.MolToSmiles(Chem.RemoveHs(merged))
                 if smi in seen_smiles:
                     dup_count += 1
@@ -142,8 +135,6 @@ def run(core_path, frag_path, out_path, seed=2024, max_iters=500, workers=None):
                 skip_count += 1
                 print(f"[跳过] 第{i}个frag处理失败: {e}")
     else:
-        # 并行路径：序列化为 MolBlock 以便跨进程传递
-        # 先做 SMILES 去重，减少无效的 3D 构象生成开销
         unique_items = []
         for i, frag in enumerate(frag_mols, start=1):
             try:
