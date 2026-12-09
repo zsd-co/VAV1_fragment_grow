@@ -1,10 +1,4 @@
-# -*- coding: utf-8 -*-
-"""Round 1 report: cluster the selected 300 molecules by Murcko scaffold, rank by count and best docking score, and generate figures.
 
-Output:
-  results/round1_report.html            self-contained report (bar charts + donut chart + scaffold structures + dual ranking tables)
-  results/round1/scaffold_ranking.csv   full ranking (by count / by best docking score)
-"""
 import os, sys, io, base64, json
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from collections import defaultdict, Counter
