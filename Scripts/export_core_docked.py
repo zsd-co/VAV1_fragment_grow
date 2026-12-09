@@ -1,10 +1,4 @@
-# -*- coding: utf-8 -*-
-"""Export the docking files of the Round 2 core (Round 1 top-ranked scaffold) with 9NFR.
 
-Outputs:
-  results/round2/core_scaffold1_docked.sdf   -- core post-docking SDF (with docked coordinates + scoring properties)
-  results/round2/core_scaffold1_complex.pdb  -- core + protein complex PDB (for visualizing the bound conformation)
-"""
 import os
 import sys
 
