@@ -1,11 +1,4 @@
-# -*- coding: utf-8 -*-
-"""Round 2 report: cluster the docked2 molecules merged from three libraries by Murcko scaffold, rank by count and best docking score,
-and verify the growth direction is the phenyl meta position, then generate figures.
 
-Output:
-  results/round2_report.html           self-contained report (position distribution plot + count/best-score bar charts + scaffold structures + dual ranking tables)
-  results/round2/scaffold_ranking.csv  full ranking (by count / by best docking score)
-"""
 import os, sys, io, base64, json
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from collections import defaultdict, Counter
