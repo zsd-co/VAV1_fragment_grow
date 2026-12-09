@@ -115,10 +115,9 @@ The weighted ranking rule is implemented in `ranking.weighted_scaffold_rank`.
 │   ├── run_round2.py         # Round 2 workflow
 │   ├── resume_round1.py      # Round 1 resume (skip connect)
 │   ├── resume_round2.py      # Round 2 resume (skip connect)
-│   ├── rerank_scaffolds_weighted.py  # re-rank without re-docking
+│   ├── rerank_scaffolds_weighted.py  # re-rank
 │   ├── make_round1_report.py # Round-1 scaffold report
 │   ├── make_round2_report.py # Round-2 scaffold report
-│   ├── check_round2.py       # Round-2 growth-site verification
 │   ├── export_core_docked.py # export core complex
 │   └── export_round2_top1_complex.py # export top-1 complex
 ├── protein/9nfr.pdb          # VAV1–CRBN ternary co-crystal structure
@@ -177,8 +176,7 @@ Tested with RDKit 2024.3.5 and 2025.9.6 on Python 3.8+.
    To resume from existing `connected*` intermediates without re-running the
    expensive fusion step, use `resume_round1.py` / `resume_round2.py`.
 
-4. **(Optional) Re-rank** scaffolds without re-docking (e.g. after changing the
-   ranking rule):
+4. (Optional) Re-rank
 
    ```bash
    python Scripts/rerank_scaffolds_weighted.py
