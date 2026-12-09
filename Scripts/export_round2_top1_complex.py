@@ -1,10 +1,4 @@
-# -*- coding: utf-8 -*-
-"""Export the complex PDB of the top-ranked round2-FC molecule (lowest docking_score) with 9NFR.
 
-Outputs:
-  results/round2/round2_FC_top1_docked.sdf    -- top-ranked docked conformation (with scoring properties)
-  results/round2/round2_FC_top1_complex.pdb   -- top-ranked ligand + protein complex PDB (for visualization)
-"""
 import os
 import sys
 
