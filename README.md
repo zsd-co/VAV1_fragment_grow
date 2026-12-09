@@ -115,7 +115,7 @@ The weighted ranking rule is implemented in `ranking.weighted_scaffold_rank`.
 │   ├── run_round2.py         # Round 2 workflow
 │   ├── resume_round1.py      # Round 1 resume (skip connect)
 │   ├── resume_round2.py      # Round 2 resume (skip connect)
-│   ├── rerank_scaffolds_weighted.py  # re-rank
+│   ├── rerank_scaffolds_weighted.py  # run the rank.py script to generate output files
 │   ├── make_round1_report.py # Round-1 scaffold report
 │   ├── make_round2_report.py # Round-2 scaffold report
 │   ├── export_core_docked.py # export core complex
@@ -129,7 +129,6 @@ The weighted ranking rule is implemented in `ranking.weighted_scaffold_rank`.
 │   ├── scaffolds/            # final weighted scaffold ranking
 │   ├── sensitivity/          # ranking-weight sensitivity analysis
 │   └── figures/              # 3D scaffold-landscape scatter plots
-├── figure1_fragment_growth_workflow.svg  # Figure 1: fragment-growth workflow
 ├── environment.yml           # conda environment
 ├── requirements.txt          # pip dependencies
 └── LICENSE                   # MIT
@@ -176,23 +175,11 @@ Tested with RDKit 2024.3.5 and 2025.9.6 on Python 3.8+.
    To resume from existing `connected*` intermediates without re-running the
    expensive fusion step, use `resume_round1.py` / `resume_round2.py`.
 
-4. (Optional) Re-rank
+4. **(Optional) Re-rank** run the rank.py script to generate output files
 
    ```bash
    python Scripts/rerank_scaffolds_weighted.py
    ```
-
-## Figures
-
-- **`figure1_fragment_growth_workflow.svg`** — Figure 1 of the manuscript: the
-  two-round directed fragment-growth workflow ("Dummy Atom Scoring & Automatic
-  Selection").
-- **`results/figures/scatter3d_round1.png` / `scatter3d_round2.png`** — 3D
-  scaffold landscapes for Rounds 1 and 2: member count (log scale) × mean
-  docking score × Tanimoto similarity, colored by weighted total score and sized
-  by member count. Regenerate with `results/figures/plot_scatter3d.py`.
-- **`results/sensitivity/`** — ranking-weight sensitivity analysis
-  (`sensitivity_analysis.py` + per-round CSVs).
 
 ## Data sources
 
