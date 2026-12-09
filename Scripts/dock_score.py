@@ -1,32 +1,3 @@
-"""Pocket-constrained docking & scoring for fragment-grown VAV1 molecular glue degraders.
-
-Approach (aligned with the Docking step in the paper's pipeline, as a reproducible in-repo implementation):
-
-1. Receptor & reference ligand: parse protein heavy atoms and the ligand
-   (glutarimide) bound conformation from the co-crystal PDB (e.g. the 9NFR
-   VAV1-CRBN ternary complex); repair PDB-missing bond orders (C-O -> C=O, aromatization).
-2. Pocket-constrained placement: match the glutarimide pharmacophore for each
-   candidate (SMARTS: O=C1CCCC(=O)N1) and least-squares align its glutarimide
-   atoms onto the reference ligand's (enumerating all symmetric matches, covering
-   both substituent orientations), giving an in-pocket pose -- the "glutarimide anchor + grow into pocket" physical constraint.
-3. Multi-conformer sampling: coarse-screen all molecules with stored conformers;
-   for the top-N best, generate extra ETKDG conformers and score each (approx. side-chain torsion sampling).
-4. Empirical scoring function (more negative is better):
-      score = Sum W_clash(d)*clash  heavy-atom close contacts (dmin < 2.7 A), weighted by distance tier:
-                                     dmin < 1.0 A weight 5.0 / 1.0-2.0 A weight 2.5 / 2.0-2.7 A weight 0.5
-            + Sum vdw_i            Lennard-Jones-type potential per ligand heavy atom:
-                                    (3.8/dmin)^12 - 2*(3.8/dmin)^6 (dmin is the atom's
-                                    nearest distance to pocket protein heavy atoms, 0 if dmin > 8 A)
-                                    -- distinguishes "buried pocket" vs "shallow contact", unsaturated
-            - 1.2*hbond          ligand/protein N,O hydrogen bonds within 2.5-3.5 A (saturated 2 per atom)
-            - 1.0*anchor         glutarimide carbonyl O within 3.3 A of a protein N donor
-                                   (mimicking the imide anchoring hydrogen bond at the CRBN site)
-            + 0.3*exposed        penalty for solvent-exposed heavy atoms with dmin > 6.5 A
-   This score is a lightweight empirical function benchmarked against docking scores
-   (most hits < 0) for scaffold enrichment ranking; a reserved --backend vina interface can swap in AutoDock Vina.
-5. Output: write back SDF and CSV carrying the docking_score property for scaffold.py
-   to fill in docking_score_mean, closing the "growth -> docking -> scaffold enrichment" data loop.
-"""
 
 import argparse
 import csv
